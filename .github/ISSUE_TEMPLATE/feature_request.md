@@ -19,4 +19,4 @@ What is expressly out of scope? Do not add a publishing site or political
 assertions. Identify potential third-party dependencies and licences.
 
 No private data or credentials. For vulnerabilities use
-[private security reporting](../../SECURITY.md).
+[private security reporting](https://github.com/MallorieTP/truth-politicians/blob/main/SECURITY.md).

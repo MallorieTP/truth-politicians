@@ -23,4 +23,4 @@ uncertainty, and proposed interpretation. Do not attach real dossiers,
 private URLs, credentials or copyrighted material.
 
 Suspected vulnerabilities: do not report details here; follow
-[private security reporting](../../SECURITY.md).
+[private security reporting](https://github.com/MallorieTP/truth-politicians/blob/main/SECURITY.md).

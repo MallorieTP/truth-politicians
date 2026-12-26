@@ -15,5 +15,5 @@ Link the issue and state the exact behavior or documentation change.
 
 State untested conditions, migration/backup needs, security and publication
 boundaries. Passing tests do not establish deployment or political accuracy.
-For suspected vulnerabilities use [private security reporting](../SECURITY.md)
+For suspected vulnerabilities use [private security reporting](https://github.com/MallorieTP/truth-politicians/blob/main/SECURITY.md)
 rather than disclosing technical details in a public pull request.
