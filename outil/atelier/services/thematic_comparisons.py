@@ -22,6 +22,7 @@ from atelier.models import (
     MeasureScrutinyLink,
     VoteObservation,
 )
+from atelier.services.parsers.assembly import source_annotations_payload
 from atelier.services.thematic_integrity import (
     actors_payload,
     chronology_is_demonstrable,
@@ -252,6 +253,7 @@ def _vote_payload(declaration: Declaration, scrutiny) -> dict:
             "source_id": item.source_document.source.stable_id,
             "version_id": item.source_document.version_id,
             "sha256": item.source_document.sha256,
+            "source_annotations": source_annotations_payload(item.source_annotations),
         }
         for item in usable
     ]
@@ -297,6 +299,10 @@ def _conclusion(stance: str, vote_effect: str, vote: dict, chronology: dict) -> 
             "label": "Sources de vote à réconcilier",
             "explanation": "Les versions conservées ne donnent pas une catégorie unique.",
         }
+    if any(source.get("source_annotations", {}).get("rectification_state") == "actor_entry_reported"
+           for source in vote.get("sources", [])):
+        return {"code": "inconclusive", "label": "Mise au point à examiner",
+                "explanation": "Le vote attribué est conservé tel que relevé. Une entrée de mise au point ou de dysfonctionnement doit être examinée avant toute conclusion directionnelle."}
     category = vote["category"]
     if category not in {VoteObservation.Category.FOR, VoteObservation.Category.AGAINST}:
         return {
@@ -335,6 +341,8 @@ def _conclusion(stance: str, vote_effect: str, vote: dict, chronology: dict) -> 
         explanation += " L'ordre des événements dans la journée reste inconnu."
     elif chronology["code"] == "unknown":
         explanation += " La chronologie exacte reste inconnue."
+    if any(source.get("source_annotations", {}).get("delegated") is True for source in vote.get("sources", [])):
+        explanation += " Une délégation est explicitement indiquée dans une version source ; le vote attribué ne prouve pas une présence physique."
     return {"code": code, "label": label, "explanation": explanation}
 
 

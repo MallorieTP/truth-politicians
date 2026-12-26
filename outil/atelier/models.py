@@ -404,8 +404,16 @@ class VoteObservation(Timestamped):
     mapping_rule = models.CharField(max_length=80)
     source_document = models.ForeignKey(DocumentVersion, on_delete=models.PROTECT)
 
+    # Empty on legacy rows until an exact pinned AN archive is reimported.
+    source_annotations = models.JSONField(default=dict, blank=True)
+
     def clean(self):
         super().clean()
+        from .services.parsers.assembly import validate_source_annotations
+        try:
+            validate_source_annotations(self.source_annotations)
+        except ValueError as exc:
+            raise ValidationError({"source_annotations": str(exc)}) from exc
         if self.mandate_id and self.person_id and self.scrutiny_id:
             from .services.mandate_links import validate_mandate_link
             validate_mandate_link(

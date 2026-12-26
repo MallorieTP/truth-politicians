@@ -22,3 +22,7 @@
 - `outil/tests/test_publication_gate.py`
 
 Added files consist of public documentation, licensing inventory/notices and synthetic security regression tests.
+
+## Nominative evidence maintenance
+
+The public source now retains explicit source-version delegation and mise au point annotations in the AN parser, observation model, optional additive migration, pinned archive expansion, and internal thematic comparison. Synthetic regression cases cover legacy unknowns, exact reimport, conflicts and review before directional conclusions; no real records or environment-specific data are supplied. Existing publication contracts, dependencies and licences remain unchanged.
