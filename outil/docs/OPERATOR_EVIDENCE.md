@@ -22,7 +22,7 @@ python manage.py test atelier.tests.test_public_tool_configuration atelier.tests
 ```
 
 On PowerShell, activate the isolated environment or substitute
-`..venvScriptspython.exe` for `python`. Use the platform-specific lock
+`.\.venv\Scripts\python.exe` for `python`. Use the platform-specific lock
 listed in the installation guide. The tests exercise only the covered
 fixtures and are not an empirical accuracy or complete-corpus measurement.
 
