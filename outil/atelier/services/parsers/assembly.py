@@ -108,6 +108,78 @@ def _as_list(value):
     return value if isinstance(value, list) else [value]
 
 
+ANNOTATION_VERSION = "assemblee-vote-annotations-v1"
+
+
+def _delegated(value):
+    if value is True or value == "true":
+        return True
+    if value is False or value == "false":
+        return False
+    return None
+
+
+def _rectification_annotation(record, actor_ref):
+    """Only recognize an explicit entry or a null field, not absence in all versions."""
+    if "miseAuPoint" not in record:
+        return "unknown", []
+    field = record["miseAuPoint"]
+    if field is None:
+        return "source_field_null", []
+    if not isinstance(field, dict):
+        return "field_non_null_not_qualified", []
+    entries = []
+    for kind, data, category_map in (
+        ("mise_au_point", field, NOMINATIVE_CATEGORY_MAP),
+        ("dysfonctionnement", field.get("dysfonctionnement"), {"pour": "for", "contre": "against",
+            "abstentions": "abstention", "nonVotants": "non_voting", "nonVotantsVolontaires": "non_voting"}),
+    ):
+        if not isinstance(data, dict):
+            continue
+        for raw_category, normalized in category_map.items():
+            for item in _as_list(data.get(raw_category)):
+                if isinstance(item, dict) and item.get("acteurRef") == actor_ref:
+                    entry = {"kind": kind, "source_category": raw_category, "normalized_category": normalized,
+                             "mandate_ref": str(item.get("mandatRef") or "")}
+                    if entry not in entries:
+                        entries.append(entry)
+    return ("actor_entry_reported" if entries else "field_non_null_not_qualified"), entries
+
+
+def validate_source_annotations(value):
+    """Empty is legacy unknown; any populated annotation has a closed typed format."""
+    if value == {}:
+        return
+    if (not isinstance(value, dict) or set(value) != {"format","delegated","rectification_state","rectification_entries","mandate_ref","group_ref"}
+            or value["format"] != ANNOTATION_VERSION
+            or (value["delegated"] is not None and type(value["delegated"]) is not bool)
+            or value["rectification_state"] not in {"unknown","source_field_null","actor_entry_reported","field_non_null_not_qualified"}
+            or not isinstance(value["rectification_entries"],list) or len(value["rectification_entries"]) > 20
+            or any(not isinstance(value[k],str) or len(value[k])>120 for k in ("mandate_ref","group_ref"))):
+        raise ValueError("assembly_source_annotations_invalid")
+    if bool(value["rectification_entries"]) != (value["rectification_state"]=="actor_entry_reported"):
+        raise ValueError("assembly_rectification_entries_inconsistent")
+    for entry in value["rectification_entries"]:
+        if (not isinstance(entry,dict) or set(entry)!={"kind","source_category","normalized_category","mandate_ref"}
+                or entry["kind"] not in {"mise_au_point","dysfonctionnement"}
+                or not isinstance(entry["mandate_ref"],str) or len(entry["mandate_ref"])>120
+                or entry["normalized_category"] not in {"for","against","abstention","non_voting"}
+                or entry["source_category"] not in {*NOMINATIVE_CATEGORY_MAP,"pour","contre"}):
+            raise ValueError("assembly_rectification_entry_invalid")
+        mapping = NOMINATIVE_CATEGORY_MAP if entry["kind"] == "mise_au_point" else {
+            "pour":"for", "contre":"against", "abstentions":"abstention", "nonVotants":"non_voting", "nonVotantsVolontaires":"non_voting"}
+        if mapping.get(entry["source_category"]) != entry["normalized_category"]:
+            raise ValueError("assembly_rectification_category_invalid")
+
+
+def source_annotations_payload(value):
+    if not value:
+        return {"format": None, "delegated": None, "rectification_state":"unknown",
+                "rectification_entries": [], "mandate_ref":"", "group_ref":""}
+    validate_source_annotations(value)
+    return value
+
+
 def iter_vote_observations(record: dict):
     """Produit seulement les positions nominativement publiées par la source.
 
@@ -123,7 +195,13 @@ def iter_vote_observations(record: dict):
             for voter in _as_list(nominative.get(raw_category)):
                 if not isinstance(voter, dict) or not voter.get("acteurRef"):
                     continue
+                state, entries = _rectification_annotation(record, voter["acteurRef"])
+                annotations = {"format": ANNOTATION_VERSION, "delegated": _delegated(voter.get("parDelegation")),
+                               "rectification_state": state, "rectification_entries": entries,
+                               "mandate_ref": str(voter.get("mandatRef") or ""), "group_ref": group_ref}
+                validate_source_annotations(annotations)
                 yield {
+                    "source_annotations": annotations,
                     "actor_ref": str(voter["acteurRef"]),
                     "mandate_ref": str(voter.get("mandatRef") or ""),
                     "group_ref": group_ref,

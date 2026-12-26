@@ -200,6 +200,19 @@
       <p class="step-number">04 · Lecture permise</p><h3>{{ row.vote.label }}</h3>
       <p><strong>{{ row.conclusion.label }}.</strong> {{ row.conclusion.explanation }}</p>
       <p class="chronology"><strong>{{ row.chronology.label }}.</strong> {{ row.chronology.caveat }}</p>
+      {% if row.vote.sources %}
+      <p class="source-line">Vote attribué dans les relevés, jamais une preuve de présence physique.</p>
+      {% for item in row.vote.sources %}
+        <p class="source-line">Version {{ item.version_id }} :
+          {% if item.source_annotations.delegated is True %} délégation indiquée
+          {% elif item.source_annotations.delegated is False %} délégation explicitement fausse dans cette source
+          {% else %} délégation inconnue{% endif %}.
+          {% if item.source_annotations.rectification_state == "source_field_null" %} Champ mise au point nul dans cette version seulement.
+          {% elif item.source_annotations.rectification_state == "actor_entry_reported" %} Entrée de mise au point ou dysfonctionnement signalée ; à examiner.
+          {% else %} Mise au point non établie dans cette projection.{% endif %}</p>
+      {% endfor %}
+      {% endif %}
+
       {% if row.vote.exclusions %}
       <details open><summary>Exclusions de preuve ({{ row.vote.exclusions|length }})</summary>
         <ul>{% for item in row.vote.exclusions %}<li>{{ item.reason }}{% if item.version_id %} · {{ item.version_id }}{% endif %}{% if item.nominative_status %} · {{ item.nominative_status }}{% endif %}</li>{% endfor %}</ul>

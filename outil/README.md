@@ -83,3 +83,9 @@ Le bilan de qualification privee ne fait pas partie de cette distribution. Les t
 Les exemples synthétiques sont marqués comme tels. Aucun résultat politique réel, compte de production, fournisseur payant ou droit de publication n'est créé par l'installation.
 
 Pour une base existante, préparer une sauvegarde et vérifier la compatibilité des migrations et des attestations avant changement de version. Les changements de noms de l'adaptateur d'analyse et des métadonnées de capture ne réattestent pas automatiquement d'anciennes propositions ou preuves.
+
+### Versioned nominative vote annotations
+
+The Assemblée nationale importer preserves the source's explicit delegation flag (true, false, or unknown), raw mandate/group references and targeted mise au point or dysfunction entries. A recorded or delegated vote is not proof of physical presence. A null mise au point field is only a fact about that exact source version; it is not proof that no correction exists elsewhere. A targeted entry requires review before a directional comparison; the original recorded category is not overwritten.
+
+Migration 0038 adds an optional JSON annotation to existing observations, default empty/unknown. Review and back up your own database before applying migrations. A qualified reimport of the exact archived source can enrich previously empty annotations; conflicting annotations fail closed. No migration or reimport occurs merely by obtaining this code.

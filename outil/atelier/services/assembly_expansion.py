@@ -12,7 +12,9 @@ from .catalogue import source_ref
 @transaction.atomic
 def expand_materialized_votes(document, archive_path):
     import hashlib
-    if document.quarantined or hashlib.sha256(archive_path.read_bytes()).hexdigest() != document.sha256:
+    if (document.quarantined or document.source.access_status not in {"active", "qualified"}
+            or document.source.rights_status == "forbidden"
+            or hashlib.sha256(archive_path.read_bytes()).hexdigest() != document.sha256):
         raise ValidationError("assembly_archive_not_pinned")
     selected = {(s.legislature, s.source_identifier):s for s in Scrutiny.objects.filter(
         institution="Assemblée nationale").select_related("source_document")}
@@ -66,11 +68,20 @@ def expand_materialized_votes(document, archive_path):
                         "record_locator": locator, "extraction_rule": PARSER_VERSION})
             if item["mandate_ref"]:
                 unresolved_mandates.add(item["mandate_ref"])
-            vote, created = VoteObservation.objects.get_or_create(scrutiny=scrutiny, person=person, source_document=document,
+            vote, created = VoteObservation.objects.select_for_update().get_or_create(scrutiny=scrutiny, person=person, source_document=document,
                 defaults={"source_category":item["source_category"], "normalized_category":item["normalized_category"],
-                    "mapping_rule":PARSER_VERSION, "affiliation_at_event":group, "mandate":None})
-            if vote.normalized_category != item["normalized_category"]:
+                    "mapping_rule":PARSER_VERSION, "affiliation_at_event":group, "mandate":None,
+                    "source_annotations":item["source_annotations"]})
+            if (vote.normalized_category != item["normalized_category"] or vote.source_category != item["source_category"]
+                    or vote.affiliation_at_event_id != (group.pk if group else None)):
                 raise ValidationError("assembly_existing_vote_conflict")
+            if not created:
+                if vote.source_annotations and vote.source_annotations != item["source_annotations"]:
+                    raise ValidationError("assembly_existing_vote_annotations_conflict")
+                if not vote.source_annotations:
+                    vote.source_annotations = item["source_annotations"]
+                    vote.clean()
+                    vote.save(update_fields=["source_annotations", "updated_at"])
             vote.clean()
             added += int(created)
             counts[item["normalized_category"]] += 1
