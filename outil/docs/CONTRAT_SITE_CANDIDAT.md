@@ -39,3 +39,19 @@ Le client WordPress conservé est un adaptateur facultatif. Ses hôtes autorisé
 Le processeur `DV-THEMATIC-2` produit des lectures documentaires versionnées avec empreinte, couverture et exclusions. Le récepteur ne doit pas recalculer une conclusion politique, fusionner citation/texte/scrutin ni transformer une absence ou un vote non nominatif en zéro. Les besoins et limites présents dans le dépôt sont décrits dans [COMPARATEUR_PAROLE_VOTES.md](COMPARATEUR_PAROLE_VOTES.md).
 
 Le flux de nouveautés ne porte que sur les contenus confirmés comme publiés. Aucun abonné, courriel réel, service de newsletter ou mandat d’envoi n’est inclus dans les contrats.
+
+## Métadonnées de vote nominatif / Nominative evidence
+
+Le [guide opérateur](OPERATOR_EVIDENCE.md) décrit le contrat interne
+`assemblee-vote-annotations-v1`, la catégorie enregistrée et les indications
+distinctes de délégation et de mise au point. Le client ne doit jamais
+reconstituer une présence, un mandat ou une intention à partir d'une catégorie
+ou d'une affiliation. La présence d'un champ dans la réponse interne du
+comparateur ne l'ajoute pas automatiquement aux schémas de diffusion :
+vérifier le contrat fermé exact, et afficher une information indisponible
+lorsqu'il ne la transporte pas.
+
+EN: the internal annotation format is not an automatic receiver-schema
+extension. Keep the recorded vote, delegation and later reported correction
+separate. Missing information must remain unknown. Qualify any schema upgrade,
+including source-version identity, before displaying the additional fields.

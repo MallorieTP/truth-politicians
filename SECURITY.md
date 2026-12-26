@@ -5,3 +5,11 @@ Report suspected vulnerabilities privately through the repository's private vuln
 The supported deployment for this source snapshot is local/private, not a public-facing editorial site. The initial local service is loopback-only, collection and sending are disabled. Keep the environment-specific secrets outside Git; do not expose the development server. Before hosting, establish HTTPS, trusted reverse proxy and network ACLs, isolated runtime, least-privilege accounts, backup restore tests, and an independent deployment review. Source findings cannot establish server configuration security. Check third-party requirements regularly and renew SHA-256 pins when security patches are released.
 
 See [operator security guide](outil/docs/SECURITE.md), [licence and data-rights policy](THIRD_PARTY.md), and [setup](outil/README.md).
+
+For a fresh local evaluation, follow the [operator guide](outil/docs/OPERATOR_EVIDENCE.md).
+The application setting that disables collection is not equivalent to a
+container-level or host-level network isolation policy. The archive pin
+documents integrity after capture, not publisher identity, source permission
+or all filesystem access controls. Verify the supported branch and actual
+deployment before making a security claim. Reporting instructions do not
+imply that a particular private reporting channel has already been enabled.

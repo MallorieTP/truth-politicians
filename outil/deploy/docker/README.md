@@ -34,3 +34,30 @@ Les volumes restent conservés. L’option `--volumes` supprimerait les données
 Ce profil local ne doit pas être exposé sur Internet. Pour un service privé accessible à distance, configurer un proxy TLS, les hôtes autorisés, des secrets privés, les permissions, les sauvegardes et l’entrée d’administration de confiance selon [SECURITE.md](../../docs/SECURITE.md), puis vérifier le déploiement réel. Le fait de changer l’adresse d’écoute ne réalise pas cette configuration.
 
 Le raccordement à un site est indépendant : il passe par les exports ou un récepteur compatible avec les contrats. L’outil reste utilisable sans site. Cet exemple n’établit aucune preuve de déploiement ni de qualification Docker sur la machine de l’utilisateur.
+
+## Vérifier et utiliser / Verify and use
+
+Le proxy démarre après le contrôle de santé de l'application. Attendre son
+état sain (ou inspecter les journaux en privé en cas d'échec), puis enregistrer
+le catalogue local de références, comme dans l'installation Python :
+
+```sh
+docker compose -f deploy/docker/compose.yaml ps
+docker compose -f deploy/docker/compose.yaml exec atelier python manage.py check
+docker compose -f deploy/docker/compose.yaml exec atelier python manage.py seed_sources
+```
+
+Ouvrir ensuite `http://127.0.0.1:8000/connexion/` (adapter le port si besoin).
+Le catalogue seul ne contient aucun corpus et ne déclenche pas une collecte.
+Ne pas exporter les journaux contenant des informations d'accès.
+
+**EN.** Follow the same bootstrap and seed sequence for a fresh local setup.
+The Compose example uses a loopback-bound proxy, separate data/static volumes
+and disabled application collection. This is not an OS-level network sandbox:
+the build can download dependencies, and containers have ordinary Compose
+network connectivity. The Caddy image uses a tag; for reproducible and reviewed
+hosting, record and qualify the exact image digest as well as native packages.
+Do not start the optional scheduler for an initial offline evaluation. Stop
+with `down` without `--volumes` to retain local data. Back up and test restore
+before reusing volumes with a different version. The recipe is not a
+production isolation or image redistributability claim.
