@@ -1,0 +1,135 @@
+# Recette contributeur / Contributor recipes
+
+## Démonstration locale, sans collecte / Offline synthetic demo
+
+Le dépôt fournit une fixture synthétique et une commande de rendu HTML
+statique, pas une base politique de démonstration ni un site de publication.
+Le parcours ci-dessous crée quatre dossiers fictifs (un fait de vote,
+une comparaison vote-vote, deux comparaisons parole-vote personnelles et
+collectives), sauvegarde une base SQLite jetable, restaure dans une zone
+distincte, puis rend six vues hors réseau. Aucun fournisseur, compte réel,
+collecteur, export ou récepteur n'est nécessaire.
+
+**Préparation.** Voir [installation](../README.md) et
+[guide opérateur](OPERATOR_EVIDENCE.md) pour Python 3.12 et le verrou de
+dépendances. Utiliser uniquement une copie neuve des sources et une
+nouvelle console de test. Ne pas exécuter dans une installation active.
+Les commandes ci-dessous supposent l'environnement Python déjà activé et
+le répertoire de travail `outil/`. Le bloc PowerShell a été vérifié sur
+Windows ; une adaptation Linux reste à vérifier sur cette plateforme.
+
+Ouvrir une nouvelle console PowerShell dédiée. Retirer les variables DV
+héritées de **cette console seulement**, créer un runtime unique, désactiver
+l'accès réseau applicatif et les opérations socket contrôlées par la garde
+Python. Cette garde n'est pas une isolation réseau de l'OS ; ne pas
+l'interpréter comme un durcissement de production.
+
+```powershell
+Get-ChildItem Env:DV_* | ForEach-Object { Remove-Item -LiteralPath "Env:$($_.Name)" }
+$root = Join-Path ([System.IO.Path]::GetTempPath()) ("truth-synth-" + [guid]::NewGuid().ToString("N"))
+$env:DV_ENV = "test"
+$env:DV_NETWORK_MODE = "disabled"
+$env:DV_RUNTIME_DIR = $root
+$env:DV_DATABASE_PATH = Join-Path $root "atelier.sqlite3"
+$env:PYTHONPATH = (Resolve-Path scripts/offline_guard).Path
+$env:DV_AUDIT_ALLOW_LOOPBACK = "0"
+New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+python -B manage.py check
+if ($LASTEXITCODE -ne 0) { throw "Command failed" }
+python -B manage.py migrate --noinput
+if ($LASTEXITCODE -ne 0) { throw "Command failed" }
+python -B manage.py racc001_http_chain_fixture --manifest (Join-Path $root "fixture-private.json") --run-id SYNTH-DOCS
+if ($LASTEXITCODE -ne 0) { throw "Command failed" }
+```
+
+Arrêter immédiatement si une commande échoue. La fixture écrit un
+manifeste avec des identifiants **fictifs mais utilisables dans cette
+base isolée** : ne pas l'afficher, copier, versionner ou partager.
+Le runtime, la sauvegarde et la restitution demeurent privés. Aucun
+raccord WordPress n'est invoqué bien que la commande de fixture contienne
+ce nom dans son historique.
+
+## Sauvegarde/restauration SQLite jetable / Disposable backup and restore
+
+Le petit fichier suivant est volontairement fictif. Il sert à vérifier
+que la commande sauvegarde aussi les originaux dans le volume runtime ;
+ce n'est ni un document politique ni une preuve qualifiée.
+
+```powershell
+New-Item -ItemType Directory -Path (Join-Path $root "raw-snapshots") -Force -ErrorAction Stop | Out-Null
+[IO.File]::WriteAllText((Join-Path $root "raw-snapshots/SYNTHETIC-EVIDENCE.txt"), "Synthetic document test only.", [Text.UTF8Encoding]::new($false))
+$before = (Get-FileHash -LiteralPath $env:DV_DATABASE_PATH -Algorithm SHA256).Hash
+python -B manage.py backup_atelier
+if ($LASTEXITCODE -ne 0) { throw "Command failed" }
+$archives = @(Get-ChildItem -LiteralPath (Join-Path $root "backups") -Filter "*.zip")
+if ($archives.Count -ne 1) { throw "Expected one new backup" }
+$archive = $archives[0].FullName
+$restored = Join-Path $root "restored"
+python -B manage.py restore_atelier "$archive" --destination "$restored"
+if ($LASTEXITCODE -ne 0) { throw "Restore failed" }
+if ((Get-FileHash -LiteralPath $env:DV_DATABASE_PATH -Algorithm SHA256).Hash -ne $before) { throw "Original database changed" }
+Get-Content -LiteralPath (Join-Path $restored ".dv-restored-unreconciled")
+```
+
+Attendre `status=restored_and_verified` et
+`active_database_untouched=true`. La recette a observé deux membres,
+80 tables, quatre dossiers synthétiques, zéro revue, un compte de test,
+le document fictif restauré octet pour octet et le fichier de base source
+inchangé. Les hachages de l'archive et des membres sont spécifiques à
+chaque exécution. Le marqueur doit contenir
+`receiver_reconciliation_required`.
+
+Un deuxième appel vers la même destination non vide est refusé avec
+`restore_destination_not_empty`. Ne pas le contourner, ne pas effacer
+un répertoire réel et ne pas remplacer une base active. Si l'essai échoue,
+conserver le diagnostic dans l'espace privé et repartir d'un runtime neuf.
+Les sauvegardes réelles portent la classification `private_sensitive` :
+le ZIP n'est pas présenté comme chiffré. La recette ne teste ni une
+restauration MariaDB ni une reprise après panne avec un récepteur réel.
+Les originaux restaurés restent sous `documents/` dans la zone de
+restauration ; cet exercice ne remet pas en service un coffre ou un
+planificateur. Voir [sécurité](SECURITE.md).
+
+## Voir les six vues / Inspect six static views
+
+Utiliser la **copie restaurée**, pas le runtime initial. La commande
+existante `render_review_probe` vérifie le mode test hors réseau et le
+marqueur de restauration. Elle ouvre les routes avec le client Django
+interne, neutralise les formulaires et revient en arrière sur le compte
+temporaire ; elle ne crée pas de revue persistante.
+
+```powershell
+$env:DV_RUNTIME_DIR = $restored
+$env:DV_DATABASE_PATH = Join-Path $restored "database/atelier.sqlite3"
+python -B manage.py render_review_probe --batch contributor-synthetic
+if ($LASTEXITCODE -ne 0) { throw "Static render failed" }
+Get-ChildItem -LiteralPath (Join-Path $restored "contributor-synthetic") -Filter "*.html"
+```
+
+Dans un navigateur local hors ligne, ouvrir directement les fichiers
+`login.html`, `dashboard.html`, `dossiers.html`,
+`official_vote.html`, `vote_comparison.html` et `speech_vote.html`.
+Aucune session de serveur ou connexion à un site externe n'est requise.
+Les liens sont illustratifs : **ne pas les suivre**. Les pages sont
+statiques, non interactives ; des liens et passages fictifs ne sont pas
+des citations réelles. La capture choisit le premier dossier de chaque
+type ; les deux dossiers parole-vote existent en base mais ce rendu ne
+prouve pas que deux pages parole-vote distinctes ont été inspectées.
+
+La vérification au parent logiciel indiqué dans la
+[fiche de recette](../../CHANGELOG.md) a produit ces six HTML via les
+routes Django internes et confirmé l'absence de formulaires actifs et
+de script externe dans leur rendu. Aucun test de navigateur interactif,
+déploiement, publication, collecte ni exactitude politique indépendante.
+À la fin, fermer la console dédiée et supprimer manuellement ce runtime
+unique de test lorsque ses preuves expurgées ne sont plus utiles.
+Ne joindre que les résultats synthétiques expurgés aux issues.
+
+English summary: create a fresh, isolated test runtime, use the existing
+synthetic fixture, SQLite backup and empty-directory restore commands,
+then render the six static pages only on the restored copy. Do not start
+a collector, follow illustrative URLs, disclose the fixture credential
+manifest, or attach the archive. A successful static render is not a
+live UI acceptance test, publisher authorization, or empirical accuracy
+measurement. The commands require adaptation and verification outside
+the tested Windows/Python 3.12 environment.
