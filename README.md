@@ -26,3 +26,17 @@ python manage.py test atelier.tests.test_public_tool_configuration atelier.tests
 The synthetic JSON fixtures are not real political findings. Some parser tests deliberately refer to public-figure names and use fictitious documents mocked in memory; no statement in a test should be read as a real quotation. External receiver integration recipes may require optional external test files not distributed here. Private workstation paths have been removed from the candidate defaults; explicit environment configuration can supply independent receiver fixtures. No production data, credentials, private deployment configuration, or site is distributed.
 
 The public source release is a new snapshot without private version history. No claim is made about broad adoption, production readiness, or accuracy. Contributions, issue reports and evidence-based improvements are welcome. Never submit personal data, unredacted credentials, or non-redistributable source documents.
+
+## Start here / Pour commencer
+
+| Goal / Besoin | Documentation |
+|---|---|
+| Run the engine locally / Démarrer l'outil local | [Python setup](outil/README.md) or [Docker example](outil/deploy/docker/README.md) |
+| Understand and verify one comparison / Comprendre un rapprochement | [Operator and evidence guide (FR/EN)](outil/docs/OPERATOR_EVIDENCE.md) |
+| Build a separate receiver / Raccorder un site indépendant | [Versioned receiver contracts](outil/docs/CONTRAT_SITE_CANDIDAT.md) |
+| Check source rights and software licences / Vérifier les droits | [Third-party policy](THIRD_PARTY.md) and [NOTICE](NOTICE.md) |
+
+A successful import, a supported schema, an exact checksum and a passing test
+are different things. None establishes a political conclusion, complete corpus,
+publisher permission or a production-ready deployment. Use the same evidence
+and review standard for every actor.

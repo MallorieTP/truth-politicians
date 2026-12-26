@@ -7,3 +7,10 @@ Submit only code you have rights to contribute under AGPL-3.0-only, and individu
 Use a new branch. Review before merging. Changes to source permissions, data ingestion, publication gates, account boundaries or external transmission need particular scrutiny. Do not directly publish political conclusions as a test.
 
 See [SECURITY.md](SECURITY.md) for private vulnerability reports. Public issue reports should never include exploit payloads or sensitive details.
+
+For data or parser changes, test the exact source version and retain original
+recorded values separately from subsequent annotations. Include negative or
+unknown cases, not only happy paths. See the [operator/evidence guide](outil/docs/OPERATOR_EVIDENCE.md)
+for offline synthetic tests. A documentation-only change should also check
+relative links, command names/options and license/source boundary statements;
+do not silently alter contracts, payloads, dependencies or migrations.

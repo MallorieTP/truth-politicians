@@ -91,3 +91,17 @@ The Assemblée nationale importer preserves the source's explicit delegation fla
 Migration 0038 adds an optional JSON annotation to existing observations, default empty/unknown. Review and back up your own database before applying migrations. A qualified reimport of the exact archived source can enrich previously empty annotations; conflicting annotations fail closed. No migration or reimport occurs merely by obtaining this code.
 
 For nominative AN archive expansion, capture a bounded immutable snapshot (50 MiB compressed maximum), check its SHA-256, and inspect and parse the same in-memory ZIP. Replacing the original path after capture cannot change imported observations; malformed archives fail and transactions roll back. This is a scoped provenance guarantee, not a guarantee of filesystem authorization or a redesign of every importer.
+
+## Premier parcours / First workflow
+
+Après la connexion, la base neuve contient le catalogue, pas des observations
+qualifiées. Commencer par les tests synthétiques du [guide opérateur FR/EN](docs/OPERATOR_EVIDENCE.md),
+puis qualifier les sources et préparer les relations documentaires dans une
+installation privée. Ne pas activer un collecteur pour faire apparaître des
+résultats de démonstration ; une base vide est un état normal.
+
+English: use a fresh database and the exact platform lock above. Start with
+the offline synthetic checks in the operator guide. Source references are not
+a document corpus; source rights, corpus coverage, review and delivery must
+each be established independently. The Python and Docker recipes are local
+evaluation setups, not hardened public hosting instructions.

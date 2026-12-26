@@ -9,3 +9,9 @@ Les documents institutionnels, citations, données, noms et marques de tiers con
 Nominative vote annotation maintenance: project source and synthetic tests are provided under the existing AGPL-3.0-only terms. No additional third-party component, dataset, or licence is introduced by this change.
 
 The bounded ZIP provenance maintenance uses Python standard-library facilities and introduces no third-party dependency or licence change.
+
+Documentation-only maintenance remains covered by the existing AGPL-3.0-only
+terms. No additional dependency, source archive, dataset, image or third-party
+licence is introduced by this documentation update. See [THIRD_PARTY.md](THIRD_PARTY.md)
+for separate obligations when installing or redistributing dependencies or
+using external source material.
