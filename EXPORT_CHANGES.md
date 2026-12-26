@@ -26,3 +26,5 @@ Added files consist of public documentation, licensing inventory/notices and syn
 ## Nominative evidence maintenance
 
 The public source now retains explicit source-version delegation and mise au point annotations in the AN parser, observation model, optional additive migration, pinned archive expansion, and internal thematic comparison. Synthetic regression cases cover legacy unknowns, exact reimport, conflicts and review before directional conclusions; no real records or environment-specific data are supplied. Existing publication contracts, dependencies and licences remain unchanged.
+
+Nominative AN archive expansion now parses the exact immutable bytes whose SHA-256 was checked, with bounded compressed/expanded limits and same-open archive inspection. Synthetic tests include source-path replacement, malformed ZIP and rollback. No new dependency or signed contract changes.

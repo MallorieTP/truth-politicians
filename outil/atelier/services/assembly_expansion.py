@@ -7,20 +7,20 @@ from atelier.models import AffiliationObservation, Person, Organization, Scrutin
 from .parsers.assembly import iter_archive_records, iter_vote_observations, normalize_scrutiny, PARSER_VERSION
 from .canonical import sha256_digest
 from .catalogue import source_ref
+from .archive_pin import read_pinned_archive
 
 
 @transaction.atomic
 def expand_materialized_votes(document, archive_path):
-    import hashlib
     if (document.quarantined or document.source.access_status not in {"active", "qualified"}
-            or document.source.rights_status == "forbidden"
-            or hashlib.sha256(archive_path.read_bytes()).hexdigest() != document.sha256):
+            or document.source.rights_status == "forbidden"):
         raise ValidationError("assembly_archive_not_pinned")
+    snapshot = read_pinned_archive(archive_path, document.sha256)
     selected = {(s.legislature, s.source_identifier):s for s in Scrutiny.objects.filter(
         institution="Assemblée nationale").select_related("source_document")}
     seen, added, seen_records, anomalies, rows, dates = set(), 0, 0, [], [], []
     unresolved_mandates = set()
-    for raw in iter_archive_records(archive_path):
+    for raw in iter_archive_records(snapshot):
         seen_records += 1
         try:
             normalized = normalize_scrutiny(raw)
