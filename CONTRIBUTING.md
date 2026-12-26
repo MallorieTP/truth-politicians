@@ -14,3 +14,5 @@ unknown cases, not only happy paths. See the [operator/evidence guide](outil/doc
 for offline synthetic tests. A documentation-only change should also check
 relative links, command names/options and license/source boundary statements;
 do not silently alter contracts, payloads, dependencies or migrations.
+
+Use the [contributor recipes](outil/docs/CONTRIBUTOR_RECIPES.md) and the [qualification sheet](CHANGELOG.md) for a disposable database, synthetic static render and backup/restore. Issue and pull request templates are available under [.github](.github/). Never attach the fixture credential manifest or backup. Private vulnerability reporting continues via [SECURITY.md](SECURITY.md); these templates do not enable or change repository security settings.

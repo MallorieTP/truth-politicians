@@ -33,6 +33,8 @@ The public source release is a new snapshot without private version history. No 
 |---|---|
 | Run the engine locally / Démarrer l'outil local | [Python setup](outil/README.md) or [Docker example](outil/deploy/docker/README.md) |
 | Understand and verify one comparison / Comprendre un rapprochement | [Operator and evidence guide (FR/EN)](outil/docs/OPERATOR_EVIDENCE.md) |
+| View a synthetic local demo and test restore / Essayer sans collecte et tester la restauration | [Contributor recipes (FR/EN)](outil/docs/CONTRIBUTOR_RECIPES.md) |
+| See version history and tested limits / Versions et limites de recette | [Changelog and qualification sheet](CHANGELOG.md) |
 | Build a separate receiver / Raccorder un site indépendant | [Versioned receiver contracts](outil/docs/CONTRAT_SITE_CANDIDAT.md) |
 | Check source rights and software licences / Vérifier les droits | [Third-party policy](THIRD_PARTY.md) and [NOTICE](NOTICE.md) |
 

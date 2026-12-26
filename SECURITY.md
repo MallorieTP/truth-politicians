@@ -13,3 +13,5 @@ documents integrity after capture, not publisher identity, source permission
 or all filesystem access controls. Verify the supported branch and actual
 deployment before making a security claim. Reporting instructions do not
 imply that a particular private reporting channel has already been enabled.
+
+The [disposable contributor recipe](outil/docs/CONTRIBUTOR_RECIPES.md) demonstrates SQLite restore and static review only in an isolated synthetic runtime. Treat its fixture credential manifest and backup as private. Never place vulnerability details in the public bug/feature templates.
