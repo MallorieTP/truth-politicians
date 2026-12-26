@@ -328,33 +328,39 @@ def fetch_source(source: Source, *, max_bytes: int = 50 * 1024 * 1024, timeout: 
             connection.close()
 
 
+def inspect_open_zip(archive: zipfile.ZipFile, *, max_files: int = 20_000,
+                     max_uncompressed: int = 250 * 1024 * 1024,
+                     max_ratio: int = 200) -> list[zipfile.ZipInfo]:
+    """Inspect the exact open archive from which a caller will read members."""
+    infos = archive.infolist()
+    total = 0
+    if len(infos) > max_files:
+        raise UnsafeArchive("too_many_files")
+    for info in infos:
+        name = PurePosixPath(info.filename.replace("\\", "/"))
+        if name.is_absolute() or ".." in name.parts or not name.parts:
+            raise UnsafeArchive("path_traversal")
+        unix_mode = (info.external_attr >> 16) & 0o170000
+        if unix_mode in {0o120000, 0o060000, 0o020000}:
+            raise UnsafeArchive("special_file")
+        total += info.file_size
+        if total > max_uncompressed:
+            raise UnsafeArchive("uncompressed_limit")
+        if info.compress_size == 0 and info.file_size > 0:
+            raise UnsafeArchive("compression_ratio")
+        if info.compress_size and info.file_size / info.compress_size > max_ratio:
+            raise UnsafeArchive("compression_ratio")
+    return infos
+
+
 def inspect_zip(path: Path, *, max_files: int = 20_000, max_uncompressed: int = 250 * 1024 * 1024,
                 max_ratio: int = 200) -> list[zipfile.ZipInfo]:
-    path = path.resolve()
-    infos = []
-    total = 0
     try:
-        with zipfile.ZipFile(path) as archive:
-            infos = archive.infolist()
-            if len(infos) > max_files:
-                raise UnsafeArchive("too_many_files")
-            for info in infos:
-                name = PurePosixPath(info.filename.replace("\\", "/"))
-                if name.is_absolute() or ".." in name.parts or not name.parts:
-                    raise UnsafeArchive("path_traversal")
-                unix_mode = (info.external_attr >> 16) & 0o170000
-                if unix_mode in {0o120000, 0o060000, 0o020000}:
-                    raise UnsafeArchive("special_file")
-                total += info.file_size
-                if total > max_uncompressed:
-                    raise UnsafeArchive("uncompressed_limit")
-                if info.compress_size == 0 and info.file_size > 0:
-                    raise UnsafeArchive("compression_ratio")
-                if info.compress_size and info.file_size / info.compress_size > max_ratio:
-                    raise UnsafeArchive("compression_ratio")
+        with zipfile.ZipFile(path.resolve()) as archive:
+            return inspect_open_zip(archive, max_files=max_files,
+                                    max_uncompressed=max_uncompressed, max_ratio=max_ratio)
     except zipfile.BadZipFile as exc:
         raise UnsafeArchive("bad_zip") from exc
-    return infos
 
 
 def read_zip_member(path: Path, info: zipfile.ZipInfo, *, max_member_bytes: int = 10 * 1024 * 1024) -> bytes:

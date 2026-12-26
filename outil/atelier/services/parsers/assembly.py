@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 import zipfile
 
-from atelier.services.collector import inspect_zip
+from atelier.services.collector import inspect_open_zip, UnsafeArchive
 
 
 PARSER_VERSION = "assemblee-json-v2"
@@ -24,29 +25,37 @@ def _unwrap(record):
     return record
 
 
-def iter_archive_records(path: Path, *, limit: int | None = None):
+def iter_archive_records(source: Path | bytes, *, limit: int | None = None):
+    """For pinned imports pass immutable verified bytes, not the original path."""
     count = 0
-    infos = sorted(inspect_zip(path), key=lambda item: item.filename)
-    with zipfile.ZipFile(path) as archive:
-        for info in infos:
-            if info.is_dir() or not info.filename.lower().endswith(".json"):
-                continue
-            if info.file_size > 10 * 1024 * 1024:
-                raise ValueError("assembly_member_too_large")
-            with archive.open(info) as member:
-                data = member.read(10 * 1024 * 1024 + 1)
-            if len(data) > 10 * 1024 * 1024:
-                raise ValueError("assembly_member_too_large")
-            payload = json.loads(data.decode("utf-8-sig"))
-            payload = _unwrap(payload)
-            records = payload if isinstance(payload, list) else [payload]
-            for record in records:
-                record = _unwrap(record)
-                if isinstance(record, dict):
-                    yield record
-                    count += 1
-                    if limit is not None and count >= limit:
-                        return
+    data_source = io.BytesIO(source) if isinstance(source, bytes) else source
+    try:
+        with zipfile.ZipFile(data_source) as archive:
+            infos = sorted(inspect_open_zip(archive), key=lambda item: item.filename)
+            for info in infos:
+                if info.is_dir() or not info.filename.lower().endswith(".json"):
+                    continue
+                if info.file_size > 10 * 1024 * 1024:
+                    raise ValueError("assembly_member_too_large")
+                with archive.open(info) as member:
+                    data = member.read(10 * 1024 * 1024 + 1)
+                if len(data) > 10 * 1024 * 1024:
+                    raise ValueError("assembly_member_too_large")
+                payload = json.loads(data.decode("utf-8-sig"))
+                payload = _unwrap(payload)
+                records = payload if isinstance(payload, list) else [payload]
+                for record in records:
+                    record = _unwrap(record)
+                    if isinstance(record, dict):
+                        yield record
+                        count += 1
+                        if limit is not None and count >= limit:
+                            return
+    except zipfile.BadZipFile as exc:
+        raise UnsafeArchive("bad_zip") from exc
+    finally:
+        if isinstance(data_source, io.BytesIO):
+            data_source.close()
 
 
 def _nested(data, *paths, default=None):
