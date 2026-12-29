@@ -145,3 +145,34 @@ manifest, or attach the archive. A successful static render is not a
 live UI acceptance test, publisher authorization, or empirical accuracy
 measurement. The commands require adaptation and verification outside
 the tested Windows/Python 3.12 environment.
+
+## Contrôle des PR vers main / Public PR checks
+
+Le contrôle `truth-public-python` vérifie le dernier commit proposé. Il exige
+les huit tests de cohérence des votes et les dix autres groupes déclarés
+dans `outil/ci_public.py`. Il contrôle Django, les migrations manquantes,
+les décomptes, les listes nominatives, la provenance, le catalogue, les
+justificatifs et la configuration publique. Tout groupe manquant ou sous
+son minimum, test ignoré, échec attendu ou résultat incomplet bloque le
+contrôle. Les minima évoluent avec les tests, sous revue indépendante.
+
+Pour reproduire la recette sous Linux x86-64, partir de `outil/` dans un
+environnement Python 3.12 isolé et neuf, sans données ni accès de service.
+Dans un shell Bash dédié, exécuter les commandes suivantes.
+
+```bash
+set -euo pipefail
+python -I -m pip --disable-pip-version-check install --no-cache-dir --require-hashes --only-binary=:all: -r requirements-qualification-linux-py312.lock
+python -I -m pip check
+export DV_ENV=test DV_NETWORK_MODE=disabled DV_AUDIT_ALLOW_LOOPBACK=0
+export DV_DATABASE_PATH=:memory: PYTHONPATH="$PWD/scripts/offline_guard"
+export DV_RUNTIME_DIR="$(mktemp -d)"
+python -B ci_public.py
+rmdir "$DV_RUNTIME_DIR"
+```
+
+Le téléchargement des dépendances nécessite le réseau. La garde Python du
+projet s’applique aux tests. Elle ne constitue pas un isolement système.
+En cas d’interruption, vérifier le seul dossier temporaire créé avant de
+retirer les résidus de cette recette. Aucun déploiement, accès à un corpus
+privé ou envoi de justificatifs ne fait partie de ce contrôle.

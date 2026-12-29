@@ -1,0 +1,56 @@
+name: Public PR checks
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-python-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  public-tests:
+    name: truth-public-python
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+        working-directory: outil
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Verify revision and install pinned wheels
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          echo "Testing $EXPECTED_HEAD"
+          python -I -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -I -m pip --disable-pip-version-check install \
+            --no-cache-dir --require-hashes --only-binary=:all: \
+            -r requirements-qualification-linux-py312.lock
+          "$RUNNER_TEMP/venv/bin/python" -I -m pip check
+
+      - name: Run public checks on synthetic data
+        env:
+          DV_ENV: test
+          DV_NETWORK_MODE: disabled
+          DV_AUDIT_ALLOW_LOOPBACK: '0'
+          DV_DATABASE_PATH: ':memory:'
+          DV_RUNTIME_DIR: ${{ runner.temp }}/dv-runtime
+          PYTHONPATH: ${{ github.workspace }}/outil/scripts/offline_guard
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -B ci_public.py
