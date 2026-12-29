@@ -5,24 +5,31 @@ a declaration. Missing originals and unknown boundaries remain explicit.
 """
 from __future__ import annotations
 
-from collections import Counter
-from copy import deepcopy
-from datetime import date
 import hashlib
-from html.parser import HTMLParser
 import io
 import json
-from pathlib import Path
 import re
 import stat
 import unicodedata
-from urllib.parse import urlsplit
 import zipfile
+from collections import Counter
+from copy import deepcopy
+from datetime import date
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 
 from .canonical import canonical_bytes, sha256_digest
+from .parsers.senate_nominal import (
+    HEADINGS,
+    INERT_TAGS,
+    SENATOR_PROFILE,
+    heading_category,
+)
+from .parsers.senate_nominal import vote_category as _category
 
 SCHEMA = 'dv.provenance-report/1'
 CERTIFICATE_SCHEMA = 'dv.provenance-certificate/1'
@@ -35,13 +42,7 @@ MAX_BYTES = 20 * 1024 * 1024
 MAX_MEMBER_BYTES = 10 * 1024 * 1024
 MAX_MEMBERS = 50000
 _HEX = re.compile(r'[0-9a-f]{64}')
-_HONORIFIC = re.compile(r'^(?:Mmes?|MM?|Mesdames|Messieurs)\.?\s+', re.I)
-_CATEGORIES = {
-    'pour': 'for', 'ont vote pour': 'for', 'contre': 'against', 'ont vote contre': 'against',
-    'abstention': 'abstention', 'abstentions': 'abstention',
-    "n'ont pas pris part au vote": 'non_voting', "n'a pas pris part au vote": 'non_voting',
-    'non-votants': 'non_voting', 'non votants': 'non_voting',
-}
+_HONORIFIC = re.compile(r'^(?:Mmes?|MM?|Mesdames|Messieurs)\.?\s+', re.IGNORECASE)
 _SOURCE_CATEGORIES = {'for': 'Pour', 'against': 'Contre', 'abstention': 'Abstention',
                       'non_voting': 'N’a pas pris part au vote'}
 _AN_CATEGORIES = {'for': 'pours', 'against': 'contres', 'abstention': 'abstentions',
@@ -56,12 +57,6 @@ def _text(value):
 
 def _name(value):
     return _HONORIFIC.sub('', _text(value))
-
-
-def _category(value):
-    label = ''.join(x for x in unicodedata.normalize('NFKD', _text(value).casefold().replace('’', "'"))
-                    if not unicodedata.combining(x))
-    return _CATEGORIES.get(label)
 
 
 def _scalar(value):
@@ -143,7 +138,7 @@ class _Node:
 
 
 class _Tree(HTMLParser):
-    VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
+    VOID = frozenset({'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'})
 
     def __init__(self, text):
         super().__init__(convert_charrefs=True)
@@ -178,7 +173,7 @@ class _Tree(HTMLParser):
                 break
 
     def handle_data(self, data):
-        if not any(n.tag in {'script', 'style', 'template'} for n in self.stack):
+        if not any(n.tag in INERT_TAGS for n in self.stack):
             self.stack[-1].parts.append(data)
 
 
@@ -192,10 +187,14 @@ def _ancestors(node):
         node = node.parent
 
 
+def _inert(node):
+    return any(parent.tag in INERT_TAGS for parent in _ancestors(node))
+
+
 def _header_date(text):
     values = []
     # Source dates are read only from explicit scrutin headers, not capture times.
-    for match in re.finditer(r'(?:séance du|scrutin[^\n]{0,100}?du)\s+(?:\w+\s+)?(\d{1,2})\s+([A-Za-zÀ-ÿ]+)\s+(\d{4})', text, re.I):
+    for match in re.finditer(r'(?:séance du|scrutin[^\n]{0,100}?du)\s+(?:\w+\s+)?(\d{1,2})\s+([A-Za-zÀ-ÿ]+)\s+(\d{4})', text, re.IGNORECASE):
         month = _MONTHS.get(match.group(2).casefold())
         if month:
             try:
@@ -209,7 +208,7 @@ def _header_date(text):
 def _date_evidence(text, observed):
     if observed is None:
         return None
-    for match in re.finditer(r'(?:séance du|scrutin[^\n]{0,100}?du)\s+(?:\w+\s+)?(\d{1,2})\s+([A-Za-zÀ-ÿ]+)\s+(\d{4})', text, re.I):
+    for match in re.finditer(r'(?:séance du|scrutin[^\n]{0,100}?du)\s+(?:\w+\s+)?(\d{1,2})\s+([A-Za-zÀ-ÿ]+)\s+(\d{4})', text, re.IGNORECASE):
         month = _MONTHS.get(match.group(2).casefold())
         if month:
             try:
@@ -228,12 +227,12 @@ def _html_records(data, *, source_url=''):
     visible = tree.root.text()
     observed = _header_date(visible)
     headers = [n for n in tree.nodes if n.tag in {'h1', 'title'}]
-    header_matches = [(n, re.search(r'scrutin(?: public)?\s+n[°o]\s*(\d+)', n.text(), re.I)) for n in headers]
+    header_matches = [(n, re.search(r'scrutin(?: public)?\s+n[°o]\s*(\d+)', n.text(), re.IGNORECASE)) for n in headers]
     header_matches = [(n, m) for n, m in header_matches if m]
     numbers = {m.group(1) for _, m in header_matches}
     scrutiny_number = next(iter(numbers)) if len(numbers) == 1 else None
     title_text = ' '.join(n.text() for n in headers)
-    legislature = re.search(r'\b(\d+)(?:e|ème)\s+législature', title_text, re.I)
+    legislature = re.search(r'\b(\d+)(?:e|ème)\s+législature', title_text, re.IGNORECASE)
     legislature = legislature.group(1) if legislature else None
     is_senate = 'Sénat' in title_text
     expected_id = None
@@ -247,11 +246,12 @@ def _html_records(data, *, source_url=''):
     latest_heading = None
     an_groups = []
     for node in tree.nodes:
-        if node.tag in {'h2', 'h3', 'h4'}:
-            mapped = _category(node.text())
-            if mapped:
-                latest_heading = (mapped, node)
-        href = node.attrs.get('href', '') if node.tag == 'a' else ''
+        if node.tag in HEADINGS:
+            if _inert(node):
+                continue
+            mapped = heading_category(node.tag, node.text())
+            latest_heading = (mapped, node) if mapped and node.end > node.start else None
+        href = (node.attrs.get('href') or '') if node.tag == 'a' else ''
         group = re.fullmatch(r'/dyn/org/(PO\d+)', href)
         if group:
             an_groups.append((node.start, group.group(1), node.text(), node))
@@ -290,8 +290,10 @@ def _html_records(data, *, source_url=''):
                     group_heading=_locator(group_row[3]) if group_row else None,
                     category_heading=_locator(category_node) if category_node else None)}
             records.append(record)
-        senate = re.fullmatch(r'/senateur/[a-z_]+(\d{5}[a-z])\.html', href)
-        if senate and latest_heading:
+        senate = SENATOR_PROFILE.fullmatch(href)
+        if senate and latest_heading and node.start >= latest_heading[1].end:
+            if _inert(node):
+                continue
             category, category_node = latest_heading
             records.append({'kind': 'person', 'id': 'SENAT:PERSON:' + senate.group(1).upper(),
                 'institutional_id': senate.group(1).upper(), 'name': _name(node.text()),
@@ -367,7 +369,7 @@ def _html_records(data, *, source_url=''):
         for field, choices in patterns.items():
             matches = [(n, m) for n in tree.nodes if n.tag in {'div', 'p', 'li', 'td'}
                        and header_node.start < n.start < cutoff and len(n.text()) < 90
-                       for pattern in choices if (m := re.fullmatch(pattern, n.text(), re.I))]
+                       for pattern in choices if (m := re.fullmatch(pattern, n.text(), re.IGNORECASE))]
             values = {int(m.group(1)) for _, m in matches}
             if len(values) == 1:
                 counts[field] = next(iter(values))
@@ -472,7 +474,7 @@ def _zip_records(data):
                 continue
             # Native received scrutiny records are parsed by the closed AN
             # importer; arbitrary dictionaries named "records" prove nothing.
-            from .parsers.assembly import normalize_scrutiny, iter_vote_observations
+            from .parsers.assembly import iter_vote_observations, normalize_scrutiny
             scrutiny_rows = _list(payload.get('scrutin'))
             if not scrutiny_rows and 'ventilationVotes' in payload:
                 scrutiny_rows = [payload]
@@ -644,9 +646,14 @@ def _request(claim, payload):
 
 def _extract(request, record):
     family, field, node = request['family'], request['field'], request.get('node', {})
-    if family == 'capacity' and record['kind'] == 'declared_actor_capacity':
-        if record['speaker_name'] == node.get('label') and node.get('quote') and node['quote'] in record['paragraph_text']:
-            return record['capacity'], record['capacity']
+    if (
+        family == 'capacity'
+        and record['kind'] == 'declared_actor_capacity'
+        and record['speaker_name'] == node.get('label')
+        and node.get('quote')
+        and node['quote'] in record['paragraph_text']
+    ):
+        return record['capacity'], record['capacity']
     if family == 'object' and record['kind'] == 'amendment' and record['id'] == node.get('object_id'):
         key = {'object_id': 'id', 'object_kind': 'object_kind', 'status': 'status', 'official_title': 'official_title'}[field]
         raw = record['status_text'] if field == 'status' else record[key]
@@ -655,8 +662,10 @@ def _extract(request, record):
         if (field == 'institutional_ids/senat' and not record['id'].startswith('SENAT:PERSON:')) or (
                 field == 'institutional_ids/assemblee_nationale' and not record['id'].startswith('AN:PERSON:')):
             return None
-        if field == 'display_name': return record.get('raw_name'), record.get('name')
-        if field == 'id': return record.get('institutional_id'), record['id']
+        if field == 'display_name':
+            return record.get('raw_name'), record.get('name')
+        if field == 'id':
+            return record.get('institutional_id'), record['id']
         if field == 'identity_status':
             return (record.get('institutional_id'), 'resolved') if record.get('name') else None
         return record.get('institutional_id'), record.get('institutional_id')
@@ -667,11 +676,14 @@ def _extract(request, record):
         expected_id = node.get('scrutiny_id')
         if not expected_id or record.get('scrutiny_id') != expected_id:
             return None
-        if field == 'scrutiny_id': return record.get('scrutiny_number'), record.get('scrutiny_id')
-        if field == 'person_id': return record.get('institutional_id'), record['id']
+        if field == 'scrutiny_id':
+            return record.get('scrutiny_number'), record.get('scrutiny_id')
+        if field == 'person_id':
+            return record.get('institutional_id'), record['id']
         if field == 'affiliation_at_event_id':
             return None if record.get('group_conflict') else (record.get('group_id'), record.get('group_id'))
-        if field == 'normalized_category': return record.get('raw_category'), record.get('category')
+        if field == 'normalized_category':
+            return record.get('raw_category'), record.get('category')
         category = record.get('category')
         if node.get('source_category') in _AN_CATEGORIES.values():
             return record.get('raw_category'), _AN_CATEGORIES.get(category)
@@ -682,10 +694,14 @@ def _extract(request, record):
             return None
         if expected.startswith('AN:') != (record.get('institution') == 'Assemblée nationale'):
             return None
-        if field == 'scrutin_id': return record['scrutiny_number'], record['scrutiny_id']
-        if field == 'occurred_on': return record['raw_date'], record['observed_on']
-        if field == 'date_precision': return record['raw_date'], 'day' if record['observed_on'] else None
-        if field == 'institution': return record['raw_header'], record['institution']
+        if field == 'scrutin_id':
+            return record['scrutiny_number'], record['scrutiny_id']
+        if field == 'occurred_on':
+            return record['raw_date'], record['observed_on']
+        if field == 'date_precision':
+            return record['raw_date'], 'day' if record['observed_on'] else None
+        if field == 'institution':
+            return record['raw_header'], record['institution']
         key = field.split('/')[1]
         return record['raw_counts'].get(key), record['counts'].get(key)
     if family == 'affiliation':
@@ -693,14 +709,21 @@ def _extract(request, record):
         if observed and record['kind'] == 'person' and not record.get('group_conflict') and record['id'] == node.get('person_id') and record.get('group_id') == node.get('organization_id'):
             if node.get('scrutiny_id') and node['scrutiny_id'] != record.get('scrutiny_id'):
                 return None
-            if field == 'person_id': return record.get('institutional_id'), record['id']
-            if field == 'organization_id': return record.get('group_id'), record.get('group_id')
-            if field == 'observed_on': return record.get('raw_date'), record.get('observed_on')
-        if not observed and record['kind'] == 'affiliation' and record.get('raw_type') == 'GP' and (
-            record.get('person_id'), record.get('organization_id'), record.get('starts_on')) == (
-            node.get('person_id'), node.get('organization_id'), node.get('starts_on')):
-            if field in {'person_id', 'organization_id', 'starts_on', 'ends_on'}:
-                return record.get(field), record.get(field)
+            if field == 'person_id':
+                return record.get('institutional_id'), record['id']
+            if field == 'organization_id':
+                return record.get('group_id'), record.get('group_id')
+            if field == 'observed_on':
+                return record.get('raw_date'), record.get('observed_on')
+        if (
+            not observed
+            and record['kind'] == 'affiliation'
+            and record.get('raw_type') == 'GP'
+            and (record.get('person_id'), record.get('organization_id'), record.get('starts_on'))
+            == (node.get('person_id'), node.get('organization_id'), node.get('starts_on'))
+            and field in {'person_id', 'organization_id', 'starts_on', 'ends_on'}
+        ):
+            return record.get(field), record.get(field)
     return None
 
 
@@ -715,12 +738,16 @@ def _certificate(fingerprint, claim, request, datasets):
             expected = request['reference']
             if any(ref.get(k) != expected.get(k) for k in ref):
                 continue
-            if error: failures.append(error); continue
+            if error:
+                failures.append(error)
+                continue
             candidates.append({'source': source, 'record': {'id': source['source_id'],
                 'locator': {'format': 'received-original/1', 'byte_size': source.get('byte_size')}},
                 'raw': ref[request['field']], 'result': ref[request['field']]})
             continue
-        if error: failures.append(error); continue
+        if error:
+            failures.append(error)
+            continue
         for record in records:
             actor = request.get('node', {}).get('person_id')
             group_field = (request['family'] == 'vote' and request['field'] == 'affiliation_at_event_id') or (
@@ -732,7 +759,8 @@ def _certificate(fingerprint, claim, request, datasets):
                 continue
             # A repeated rule invocation must reproduce byte-identical output.
             if not _same(value, _extract(request, record)):
-                failures.append('extraction_not_deterministic'); continue
+                failures.append('extraction_not_deterministic')
+                continue
             candidates.append({'source': source, 'record': record, 'raw': value[0], 'result': value[1]})
     status, reasons = 'missing', failures or ['original_record_not_found']
     values = {sha256_digest(c['result']) for c in candidates}
@@ -853,8 +881,9 @@ def provenance_for_revision(revision, *, source_root=None, persist=False):
     value = snapshot(revision)
     report = build_provenance_report(value, source_root=source_root)
     if persist:
-        from atelier.models import DocumentVersion, ProvenanceCertificate
         from django.db import transaction
+
+        from atelier.models import DocumentVersion, ProvenanceCertificate
         with transaction.atomic():
             for certificate in report['certificates']:
                 document = DocumentVersion.objects.filter(source__stable_id=certificate['source_id'],

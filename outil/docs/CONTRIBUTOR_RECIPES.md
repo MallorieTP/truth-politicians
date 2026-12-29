@@ -1,5 +1,17 @@
 # Recette contributeur / Contributor recipes
 
+## Décomptes partiels et rubriques du Sénat / Partial counts and Senate headings
+
+Depuis `outil/`, lancer `python -m unittest atelier.tests.test_vote_consistency`
+sur les exemples fictifs, sans base ni collecte. Pour un scrutin public,
+les pour et contre connus ne peuvent dépasser les exprimés. Leur somme doit
+les égaler si les trois chiffres sont connus. Les exprimés et abstentions
+connus bornent les votants, eux-mêmes limités par les inscrits. Ces bornes
+se propagent même si un total manque, sans renseigner les valeurs absentes.
+Les contenus de `template`, `script` et `style` sont ignorés pour la liste nominale.
+Un nouveau titre HTML interrompt la rubrique nominale. Seul un libellé
+reconnu en h2, h3 ou h4 permet de reprendre les attributions.
+
 ## Démonstration locale, sans collecte / Offline synthetic demo
 
 Le dépôt fournit une fixture synthétique et une commande de rendu HTML
