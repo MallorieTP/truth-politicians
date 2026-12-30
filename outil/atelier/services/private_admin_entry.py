@@ -4,8 +4,8 @@ Autorisation fondée UNIQUEMENT sur un signal injecté/écrasé par un proxy de
 confiance (``DV_TRUST_PRIVATE_ENTRY_PROXY=1``), jamais sur ``Host`` ni
 ``X-Forwarded-For`` fournis par un client public.
 
-Ce lot cloud prépare code + tests + contrat. L'admin « local/Tailscale seulement »
-n'est EFFECTIF qu'après contrôle NAS réel (proxy/ACL) — hors périmètre ici.
+En mode en-tête, vérifier la configuration du proxy et les règles d'accès
+avant de considérer l'entrée comme privée.
 """
 from __future__ import annotations
 
@@ -105,12 +105,7 @@ def refuse_admin_on_public(request, *, reason: str = "admin_public_entry_refused
     return render(
         request,
         "atelier/error.html",
-        {
-            "message": (
-                "Accès administrateur refusé hors entrée privée "
-                "(LAN / Tailscale via proxy de confiance)."
-            )
-        },
+        {"message": "Accès administrateur refusé hors entrée privée."},
         status=403,
     )
 

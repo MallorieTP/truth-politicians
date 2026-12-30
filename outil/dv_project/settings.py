@@ -306,7 +306,6 @@ if DV_ENV in {"private", "production"} and DV_PRIVATE_ENTRY_MODE == "header" and
         "DV_PRIVATE_ENTRY_MODE=header exige DV_TRUST_PRIVATE_ENTRY_PROXY=1 "
         "(le proxy doit écraser l'en-tête ; jamais faire confiance au client)"
     )
-# Qualifié EFFECTIF seulement après contrôle NAS (proxy/ACL) — hors lot cloud.
 DV_PRIVATE_ADMIN_NAS_QUALIFIED = False
 
 LOGGING = {

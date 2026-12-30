@@ -175,7 +175,9 @@ class Racc001ContractExportTests(AtelierTestCase):
 
     def test_manifest_schema_sha(self):
         path = Path(settings.BASE_DIR) / "contracts/dv-content-0.4.0-racc001-draft.1.schema.json"
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        # Le manifeste est calculé sur les octets LF du dépôt, avant conversion Git sous Windows.
+        schema = path.read_bytes().replace(b"\r\n", b"\n")
+        digest = hashlib.sha256(schema).hexdigest()
         manifest = json.loads(
             (Path(settings.BASE_DIR) / "contracts/racc001-schema-manifest.json").read_text(encoding="utf-8")
         )

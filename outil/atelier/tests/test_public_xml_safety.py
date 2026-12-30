@@ -35,3 +35,39 @@ class StandaloneProbeTests(SimpleTestCase):
     def test_unqualified_probes_fail_before_network(self):
         from scripts.build002_live_checks import probe
         self.assertEqual(probe('https://example.invalid/')['error'], 'unqualified_probe')
+
+
+class AuthenticatedDiagnosticTests(TestCase):
+    def login_as(self, role):
+        from django.contrib.auth import get_user_model
+        from atelier.models import UserProfile
+
+        user = get_user_model().objects.create_user(username=role)
+        UserProfile.objects.create(user=user, role=role, active=True, is_test_identity=True, must_change_password=False)
+        self.client.force_login(user)
+
+    def test_collector_denied_diagnostic_apis_reviewer_admitted(self):
+        from atelier.models import UserProfile
+
+        for role, status in ((UserProfile.Role.COLLECTOR, 403), (UserProfile.Role.REVIEWER, 200)):
+            self.login_as(role)
+            for path in ("/api/explain/", "/api/feeds/coverage/"):
+                with self.subTest(role=role, path=path):
+                    self.assertEqual(self.client.get(path).status_code, status)
+
+    @override_settings(DV_ENV="private", SECURE_SSL_REDIRECT=False)
+    def test_authenticated_private_health_has_details(self):
+        from atelier.models import UserProfile
+
+        self.login_as(UserProfile.Role.REVIEWER)
+        response = self.client.get("/sante/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("feeds_freshness", response.json())
+
+
+class ManualProbeRedirectTests(SimpleTestCase):
+    def test_redirect_not_followed(self):
+        from scripts.build002_live_checks import _NoRedirect
+
+        redirect = _NoRedirect().redirect_request(None, None, 302, "redirect", {}, "https://example.invalid/")
+        self.assertIsNone(redirect)
