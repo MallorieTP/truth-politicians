@@ -31,6 +31,7 @@ from atelier.services.feeds.official_formats import (
 from atelier.services.feeds.pipeline import normalize_and_ingest
 from atelier.services.feeds.registry import feed_by_id
 from atelier.services.feeds.scheduler import coverage_matrix, ensure_feed_cursors, run_feed
+from atelier.tests.build002_samples import syceron_xml, zip_members
 from atelier.tests.public_fixtures import require_fixture
 from atelier.tests.support import AtelierTestCase
 
@@ -104,7 +105,8 @@ class Build002R2OfficialParseTests(AtelierTestCase):
         self._check_sample("elysee_index_official.html", "elysee_speech")
 
     def test_zip_no_longer_returns_empty_without_parser(self):
-        raw = require_fixture(SAMPLES / "an_votes_official_one.json.zip").read_bytes()
+        vote = {"numero": "1", "dateScrutin": "2099-01-01", "titre": "Vote fictif"}
+        raw = zip_members({"scrutin.json": json.dumps({"scrutin": vote})})
         result = extract_items_from_bytes(raw, "an_votes", media_type="application/zip")
         self.assertGreater(len(result["items"]), 0)
 
@@ -147,7 +149,7 @@ class Build002R2OfficialParseTests(AtelierTestCase):
     def test_institutional_speech_declaration_from_syceron_sample(self):
         ensure_feed_cursors()
         spec = feed_by_id("AN_COMPTES_RENDUS_XVII")
-        raw = require_fixture(SAMPLES / "an_syceron_official_fragment.xml").read_bytes()
+        raw = syceron_xml()
         doc_id = _store_live_document(spec, raw, media_type="application/xml")
         before_rc = RelationCandidate.objects.count()
         result = normalize_and_ingest(
@@ -170,11 +172,12 @@ class Build002R2OfficialParseTests(AtelierTestCase):
     def test_idempotent_official_ingest(self):
         ensure_feed_cursors()
         spec = feed_by_id("SENAT_SENATEURS")
-        raw = require_fixture(SAMPLES / "senat_odsen_official_two.json").read_bytes()
+        raw = json.dumps({"results": [{"Matricule": "SYNTH1", "Nom_usuel": "Fictif"}]}).encode()
         doc_id = _store_live_document(spec, raw, media_type="application/json")
         first = normalize_and_ingest(
             feed_id="SENAT_SENATEURS", document_id=doc_id, parser_id="senat_acteurs", execution_mode="live"
         )
+        self.assertTrue(Person.objects.filter(stable_id="person:SYNTH1").exists())
         before = Person.objects.filter(stable_id__startswith="person:").count()
         second = normalize_and_ingest(
             feed_id="SENAT_SENATEURS", document_id=doc_id, parser_id="senat_acteurs", execution_mode="live"

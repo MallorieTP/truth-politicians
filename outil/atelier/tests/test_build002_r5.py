@@ -1,7 +1,6 @@
 """BUILD-002-R5 — file persistante discovery→détail, provenance evidence document."""
 from __future__ import annotations
 
-from pathlib import Path
 from unittest import mock
 
 from django.test import override_settings
@@ -34,9 +33,8 @@ from atelier.services.feeds.scheduler import (
     ensure_feed_cursors,
     run_feed,
 )
+from atelier.tests.build002_samples import syceron_xml
 from atelier.tests.support import AtelierTestCase
-
-SAMPLES = Path(__file__).resolve().parents[1] / "fixtures" / "build002" / "official_samples"
 
 DETAIL_HTML_OK = (
     b"<!DOCTYPE html><html><body><h1>Discours test</h1>"
@@ -268,7 +266,7 @@ class Build002R5DetailQueueTests(AtelierTestCase):
 
     def test_syceron_captured_document_as_evidence(self):
         spec = feed_by_id("AN_COMPTES_RENDUS_XVII")
-        raw = (SAMPLES / "an_syceron_official_fragment.xml").read_bytes()
+        raw = syceron_xml()
         doc_id = _store_live_document(spec, raw, media_type="application/xml")
         result = normalize_and_ingest(
             feed_id="AN_COMPTES_RENDUS_XVII",
