@@ -1,11 +1,13 @@
 """Read institutional IDs from the official detailed vote list, not fuzzy names."""
 import re
 import unicodedata
-from html.parser import HTMLParser
+from urllib.parse import urljoin
+
+from .html import _Tree, _ancestors, _inert
 
 HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
-INERT_TAGS = frozenset({"script", "style", "template"})
-SENATOR_PROFILE = re.compile(r'/senateur/[a-z_]+(\d{5}[a-z])\.html')
+MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
+SENATOR_PROFILE = re.compile(r'(?:https://www\.senat\.fr)?/senateur/[a-z_]+(\d{5}[a-z])\.html')
 _CATEGORIES = {
     'pour': 'for', 'ont vote pour': 'for', 'contre': 'against', 'ont vote contre': 'against',
     'abstention': 'abstention', 'abstentions': 'abstention',
@@ -24,66 +26,80 @@ def vote_category(text):
     return _CATEGORIES.get(normalize(text))
 
 
-def heading_category(tag, text):
-    # Tout titre clôt la rubrique précédente. Seuls ces niveaux ouvrent une liste.
-    return vote_category(text) if tag in {"h2", "h3", "h4"} else None
-
-
-class Nominal(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.heading = self.category = self.link = None
-        self.heading_parts = []
-        self.parts = []
-        self.rows = []
-        self.inert_depth = 0
-
-    def handle_starttag(self, tag, attrs):
-        if tag in INERT_TAGS:
-            self.inert_depth += 1
-        if self.inert_depth:
-            return
-        if tag in HEADINGS:
-            self.category = self.link = None
-            self.heading = tag
-            self.heading_parts = []
-        elif tag == 'a' and self.category:
-            href = dict(attrs).get('href') or ''
-            match = SENATOR_PROFILE.fullmatch(href)
-            self.link = (match.group(1), href) if match else None
-            self.parts = []
-
-    def handle_data(self, data):
-        if self.inert_depth:
-            return
-        if self.heading:
-            self.heading_parts.append(data)
-        if self.link:
-            self.parts.append(data)
-
-    def handle_endtag(self, tag):
-        if self.inert_depth:
-            if tag in INERT_TAGS:
-                self.inert_depth -= 1
-            return
-        if tag == self.heading:
-            self.category = heading_category(tag, ' '.join(self.heading_parts))
-            self.heading = None
-        if tag == 'a' and self.link:
-            ref, href = self.link
-            self.rows.append({'institutional_ref': ref, 'name': ' '.join(''.join(self.parts).split()),
-                              'category': self.category, 'profile_url': 'https://www.senat.fr' + href})
-            self.link = None
+def nominal_rows(tree):
+    """Conserve les nœuds du profil et de sa rubrique pour la provenance."""
+    rows, seen = [], set()
+    heading = category = section = expected = None
+    ambiguous = False
+    for node in tree.nodes:
+        tag = node.tag
+        role = node.attrs.get('role') == 'heading'
+        if tag not in HEADINGS and tag not in {'section', 'a', 'p'} and not role:
+            continue
+        if _inert(node):
+            continue
+        bold = tag == 'p' and any(child.tag in {'b', 'strong'} and not _inert(child)
+                                  for child in node.descendants())
+        if tag == 'p' and not (role or bold or vote_category(node.text())):
+            continue
+        if tag != 'a' or role:
+            if expected is not None and len(rows) != expected:
+                raise ValueError('senate_heading_count_mismatch')
+            if tag == 'section':
+                ambiguous = bool(rows or category)
+                heading = category = expected = None
+                continue
+            heading, category, expected = node, None, None
+            if any(child.tag == 'a' and not _inert(child) and SENATOR_PROFILE.fullmatch(child.attrs.get('href') or '')
+                   for child in node.descendants()):
+                if role or bold or node.end <= node.start:
+                    raise ValueError('senate_detailed_list_missing')
+                ambiguous = False
+                continue
+            text = normalize(node.text())
+            count = re.search(r'\s*\(([0-9]+)\)$', text)
+            if count:
+                text = text[:count.start()]
+            if node.end > node.start and (tag in {'h2', 'h3', 'h4'} or role or bold):
+                category = _CATEGORIES.get(text)
+            if category:
+                section = next((p for p in _ancestors(node) if p.tag == 'section'), None)
+                if count:
+                    expected = len(rows) + int(count.group(1))
+            ambiguous = role or bold or bool(re.search(r"\b(pour|contre|abstentions?|votants?|vote)\b", text))
+            continue
+        if heading and node.start < heading.end:
+            continue
+        href = node.attrs.get('href') or ''
+        match = SENATOR_PROFILE.fullmatch(href)
+        if not match:
+            if category and '/senateur/' in href:
+                raise ValueError('senate_invalid_profile')
+            continue
+        if not category:
+            if ambiguous:
+                raise ValueError('senate_detailed_list_missing')
+            continue
+        if section and section not in _ancestors(node):
+            raise ValueError('senate_detailed_list_missing')
+        if node.end <= node.start or not node.text():
+            raise ValueError('senate_invalid_profile')
+        ref = match.group(1)
+        if ref in seen:
+            raise ValueError('senate_duplicate_institutional_id')
+        seen.add(ref)
+        rows.append((ref, category, node, heading))
+    if expected is not None and len(rows) != expected:
+        raise ValueError('senate_heading_count_mismatch')
+    return rows
 
 
 def parse_nominal(data):
-    if len(data) > 10 * 1024 * 1024:
+    if len(data) > MAX_DOCUMENT_BYTES:
         raise ValueError('senate_document_limit')
-    parser = Nominal()
-    parser.feed(data.decode('utf-8-sig'))
-    ids = [r['institutional_ref'] for r in parser.rows]
-    if not ids:
+    rows = nominal_rows(_Tree(data.decode('utf-8-sig')))
+    if not rows:
         raise ValueError('senate_detailed_list_missing')
-    if len(set(ids)) != len(ids):
-        raise ValueError('senate_duplicate_institutional_id')
-    return parser.rows
+    return [{'institutional_ref': ref, 'name': node.text(), 'category': category,
+             'profile_url': urljoin('https://www.senat.fr', node.attrs['href'])}
+            for ref, category, node, _ in rows]

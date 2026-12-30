@@ -2,9 +2,17 @@
 from copy import deepcopy
 from unittest import TestCase
 
+from django.core.exceptions import ValidationError
+from django.utils import timezone
+
+from atelier.models import Person, VoteObservation
+from atelier.services.catalogue import official_fields
+from atelier.services.contracts import validate_semantic_envelope
 from atelier.services.factual_checks import counts_check
 from atelier.services.parsers.senate_nominal import parse_nominal
 from atelier.services.provenance import _html_records
+from atelier.services.publication import authorize_and_queue, evaluate_revision
+from atelier.tests.support import AtelierTestCase
 
 
 def ballot(**values):
@@ -64,6 +72,29 @@ def profile(number):
 
 
 class SenateHeadingTests(TestCase):
+    def test_heading_variants_and_official_absolute_link(self):
+        for heading in ("<p><b>Contre</b></p>", "<p><strong>Contre</strong></p>",
+                        '<div role="heading">Contre</div>', "<h3>Ont voté contre <span>(1)</span></h3>",
+                        "</section><section><p><b>Contre</b></p>"):
+            with self.subTest(heading=heading):
+                self.assert_votes("<section><h3>Pour</h3>" + profile(1) + heading + profile(2) + "</section>",
+                                  [("00001a", "for"), ("00002a", "against")])
+        absolute = profile(2).replace('href="/', 'href="https://www.senat.fr/')
+        self.assert_votes("<h3>Pour</h3>" + profile(1) + absolute, [("00001a", "for"), ("00002a", "for")])
+
+    def test_invalid_list_never_returns_a_partial_vote(self):
+        for tail in (profile(1), profile(2).removesuffix("</a>"), profile(2).replace(".html", ".ht"),
+                     "<h3>Contre" + profile(2), "<p>Contre</p>" + profile(2),
+                     "<p><b>Contre</b> : " + profile(2) + "</p>",
+                     "<h3>Pour (?)</h3>" + profile(2), "<p><span><b>Contre ?</b></span></p>" + profile(2),
+                     "</section><section>" + profile(2), "<p><b>Pour ou contre</b></p>" + profile(2),
+                     "<h3>Ont voté contre (2)</h3>" + profile(2), "<h3>Pour ou contre</h3>" + profile(2)):
+            with self.subTest(tail=tail):
+                data = ("<section><h3>Pour</h3>" + profile(1) + tail + "</section>").encode()
+                self.assertEqual(_html_records(data), [])
+                with self.assertRaises(ValueError):
+                    parse_nominal(data)
+
     def assert_votes(self, html, expected):
         data = html.encode()
         records = _html_records(data)
@@ -108,3 +139,82 @@ class SenateHeadingTests(TestCase):
     def test_unknown_only_or_unclosed_heading_has_no_vote(self):
         self.assert_votes("<h3>Pour ou contre</h3>" + profile(1), [])
         self.assert_votes("<h3>Pour</h3><h3>Contre" + profile(1), [])
+
+
+class CatalogueVoteTests(AtelierTestCase):
+    def qualified_document(self):
+        doc = self.make_document()
+        doc.source.qualified_at = timezone.now()
+        doc.source.terms_url = "https://www.assemblee-nationale.fr/licence"
+        doc.source.save()
+        return doc
+
+    def setUp(self):
+        super().setUp()
+        self.doc = self.qualified_document()
+        self.scrutiny = self.make_scrutiny(self.doc, result_status="rejected")
+        self.actor = Person.objects.create(stable_id="SYNTH:A", display_name="Exemple A")
+        self.observe(self.actor, "pours", "for", self.doc)
+
+    def observe(self, person, raw, category, doc):
+        VoteObservation.objects.create(scrutiny=self.scrutiny, person=person, source_document=doc,
+            source_category=raw, normalized_category=category, mapping_rule="assemblee-json-v2")
+
+    def revision(self):
+        payload = dict(official_fields(self.scrutiny), coverage=self.coverage(), themes=[])
+        return self.make_revision(document=self.doc, data_scope="real", payload=payload)[1]
+
+    def assert_refused(self, revision, reason):
+        with self.assertRaisesMessage(ValidationError, reason):
+            validate_semantic_envelope({"content_kind": "official_vote", "public": revision.public_payload,
+                                        "source_versions": revision.source_snapshot})
+        self.assertEqual(evaluate_revision(revision, "test").reason, reason)
+        with self.assertRaisesMessage(ValidationError, reason):
+            authorize_and_queue(revision, "test")
+
+    def test_more_individual_votes_than_known_total(self):
+        other = Person.objects.create(stable_id="SYNTH:B", display_name="Exemple B")
+        self.observe(other, "Pour", "for", self.doc)
+        self.assert_refused(self.revision(), "catalogue_counts_inconsistent")
+        self.scrutiny.count_for = None
+        self.scrutiny.save()
+        self.assert_refused(self.revision(), "catalogue_counts_inconsistent")
+
+    def test_contradictory_sources(self):
+        self.observe(self.actor, "contres", "against", self.qualified_document())
+        self.assert_refused(self.revision(), "catalogue_vote_conflict")
+
+    def test_incompatible_source_category(self):
+        for raw in ("contres", "Contre", "nonVotantsVolontaires", "indéterminé"):
+            with self.subTest(raw=raw):
+                VoteObservation.objects.filter(person=self.actor).update(source_category=raw)
+                self.assert_refused(self.revision(), "catalogue_vote_category_invalid")
+
+    def test_corroborating_sources_count_once(self):
+        self.observe(self.actor, "Pour", "for", self.qualified_document())
+        self.assertEqual(authorize_and_queue(self.revision(), "test").state, "pending")
+
+    def test_published_labels_match_model_categories(self):
+        for category, label in VoteObservation.Category.choices:
+            with self.subTest(category=category):
+                VoteObservation.objects.filter(person=self.actor).update(source_category=label,
+                                                                        normalized_category=category)
+                self.assertTrue(evaluate_revision(self.revision(), "test").allowed)
+
+    def test_comparison_checks_catalogue_before_queue(self):
+        self.scrutiny.voters = 1
+        self.scrutiny.save()
+        payload = self.payload("vote_comparison")
+        payload["observations"][0].update(scrutin_id=self.scrutiny.stable_id, left_person_id=self.actor.stable_id,
+            right_basis={"kind": "reference_category", "category": "for"},
+            official_text_url=self.scrutiny.submitted_text.official_url, official_vote_url=self.scrutiny.official_vote_url)
+        revision = self.make_revision("vote_comparison", document=self.doc, data_scope="real", payload=payload)[1]
+        result = evaluate_revision(revision, "test")
+        self.assertFalse(result.allowed)
+        self.assertEqual(result.reason, "catalogue_counts_inconsistent")
+
+    def test_incomplete_catalogue_is_ineligible(self):
+        payload = self.payload("official_vote")
+        payload["catalogue"] = {"scrutinies": [ballot(voters=1, expressed=2)]}
+        revision = self.make_revision(payload=payload)[1]
+        self.assertFalse(evaluate_revision(revision, "test").allowed)

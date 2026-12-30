@@ -32,7 +32,7 @@ from atelier.models import (
 )
 
 from .canonical import canonical_bytes, sha256_digest
-from .contracts import validate_contract_envelope, validate_semantic_envelope
+from .contracts import validate_catalogue_votes, validate_contract_envelope, validate_semantic_envelope
 from .factual_checks import counts_check, calculation_check
 
 
@@ -245,6 +245,13 @@ def evaluate_revision(revision: EditorialRevision, environment: str) -> Eligibil
         passed, reason = check(revision.public_payload)
         if not passed:
             return Eligibility(False, reason)
+    if "catalogue" in revision.public_payload:
+        try:
+            validate_catalogue_votes(revision.public_payload["catalogue"])
+        except ValidationError as exc:
+            return Eligibility(False, exc.messages[0])
+        except (KeyError, TypeError, AttributeError):
+            return Eligibility(False, "invalid_public_payload")
     if not _sources_current(revision):
         return Eligibility(False, "source_changed_or_unknown")
     from .catalogue import binding_check
