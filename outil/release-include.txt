@@ -1,6 +1,12 @@
 # Paquet logiciel : code, contrats, documentation et exemple Docker local.
 # Les données, configurations privées et secrets sont exclus par build_release.py.
 README.md
+# Mentions de la racine du dépôt. Seules les notices inventoriées sont incluses.
+LICENSE
+NOTICE.md
+THIRD_PARTY.md
+THIRD_PARTY_INVENTORY.json
+THIRD_PARTY_LICENSES
 PUBLIC_EXPORT.md
 requirements.lock
 requirements-mariadb.lock
