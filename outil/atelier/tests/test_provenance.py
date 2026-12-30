@@ -160,6 +160,59 @@ class ProvenanceTests(SimpleTestCase):
         self.assertEqual(records[0]['observed_on'], '2026-01-29')
         self.assertNotIn('ends_on', records[0])
 
+    def test_assembly_heading_belongs_to_one_list(self):
+        def block(labels, number):
+            return (labels + f'<ul><li data-acteur-id="PA{number} - PM1">'
+                    f'<a href="/dyn/deputes/PA{number}">Exemple</a></li></ul>')
+        for labels, category in (('<span>Contre</span>', 'against'), ('', None),
+                                 ('<span>Pour</span><b>Contre</b>', None),
+                                 ('<span>Pour</span><div>Contre</div>', None)):
+            with self.subTest(labels=labels):
+                data = '<ul><li>' + block('<span>Pour</span>', 1) + block(labels, 2) + '</li></ul>'
+                self.assertEqual([r['category'] for r in _html_records(data.encode())], ['for', category])
+
+    def test_group_disagreement_blocks_individual_vote(self):
+        data = SENATE_HTML.replace(b'<b>Contre</b>', b'<b>Pour</b>')
+        (self.root/'original.html').write_bytes(data)
+        self.vote.update(sha256=hashlib.sha256(data).hexdigest())
+        self.descriptors[1].update(sha256=self.vote['sha256'], byte_size=len(data))
+        self.payload = {'catalogue': {'vote_observations': [{'person_id': 'SENAT:PERSON:08012N',
+            'scrutiny_id': 'SENAT:2025-2026:SCRUTIN:178', 'source_category': 'Contre',
+            'normalized_category': 'against', 'source_version': self.vote}]}}
+        report = self.build(self.freeze())
+        for field in ('source_category', 'normalized_category'):
+            self.assertEqual(self.cert('/' + field, report)['status'], 'conflict')
+
+    def test_plural_abstentions(self):
+        data = SENATE_HTML.replace(b'</h1>', b'</h1><p>Abstentions : <span>8</span></p>')
+        scrutiny = next(r for r in _html_records(data) if r['kind'] == 'scrutiny')
+        self.assertEqual(scrutiny['counts'].get('abstention'), 8)
+
+    def test_archive_counts_and_exact_source_category(self):
+        group = {'organeRef': 'PO1', 'vote': {'decompteNominatif': {
+            'nonVotantsVolontaires': [{'acteurRef': 'PA1'}]}}}
+        scrutiny = {'uid': 'VTANR5L16V1', 'numero': '1', 'legislature': '16', 'dateScrutin': '2024-01-30',
+            'titre': 'Exemple', 'ventilationVotes': {'organe': {'groupes': {'groupe': group}}},
+            'syntheseVote': {'decompte': {'pour': True, 'contre': False, 'abstentions': '0'}}}
+        path = self.root/'original.zip'
+        with zipfile.ZipFile(path, 'w') as writer:
+            writer.writestr('scrutin.json', json.dumps({'scrutin': scrutiny}))
+        self.amo.update(sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+        self.descriptors[0].update(sha256=self.amo['sha256'], byte_size=path.stat().st_size)
+        vote = {'person_id': 'AN:PERSON:PA1', 'scrutiny_id': 'AN:16:SCRUTIN:1', 'source_version': self.amo}
+        self.payload = {'catalogue': {
+            'scrutinies': [{'scrutin_id': vote['scrutiny_id'], 'source_version': self.amo,
+                'counts': {'for': {'value': 1}, 'against': {'value': 0}, 'abstention': {'value': 0}}}],
+            'vote_observations': [dict(vote, source_category='nonVotantsVolontaires'),
+                                  dict(vote, source_category='nonVotants')]}}
+        report = self.build(self.freeze())
+        for field in ('for', 'against'):
+            with self.subTest(field=field):
+                self.assertNotEqual(self.cert('/counts/' + field + '/value', report)['status'], 'proven')
+        self.assertEqual(self.cert('/counts/abstention/value', report)['status'], 'proven')
+        self.assertEqual(self.cert('/0/source_category', report)['status'], 'proven')
+        self.assertEqual(self.cert('/1/source_category', report)['status'], 'conflict')
+
     def test_person_institutional_field_must_match_institution(self):
         self.payload['catalogue']['persons'][0]['institutional_ids']['senat'] = 'PA1'
         report = self.build(self.freeze())

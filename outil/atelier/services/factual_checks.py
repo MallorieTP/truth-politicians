@@ -4,7 +4,7 @@ from __future__ import annotations
 from .calculations import pair_agreement
 
 
-def counts_check(payload: dict) -> tuple[bool, str]:
+def counts_check(payload: dict, *, nominal=None) -> tuple[bool, str]:
     counts = payload.get("counts", {})
     expected = {"registered", "voters", "expressed", "for", "against", "abstention"}
     if not isinstance(counts, dict) or set(counts) != expected:
@@ -22,20 +22,23 @@ def counts_check(payload: dict) -> tuple[bool, str]:
         return False, "count_procedure_not_qualified"
     known = {key: item["value"] for key, item in counts.items() if item["state"] == "known"}
     # Les valeurs publiées donnent des bornes, sans compléter les inconnues.
-    minimum_expressed = sum(known[key] for key in ("for", "against") if key in known)
+    nominal = nominal or {}
+    if any(nominal.get(key, 0) > known[key] for key in ("for", "against", "abstention") if key in known):
+        return False, "nominal_count_exceeds_total"
+    minimum_expressed = sum(known.get(key, nominal.get(key, 0)) for key in ("for", "against"))
     expressed = known.get("expressed", minimum_expressed)
     if minimum_expressed > expressed or (
         "for" in known and "against" in known and minimum_expressed != expressed
     ):
         return False, "expressed_count_mismatch"
 
-    minimum_voters = expressed + known.get("abstention", 0)
+    minimum_voters = expressed + known.get("abstention", nominal.get("abstention", 0))
     voters = known.get("voters", minimum_voters)
     if expressed > voters:
         return False, "expressed_exceeds_voters"
     if minimum_voters > voters:
         return False, "recorded_categories_exceed_voters"
-    if "registered" in known and voters > known["registered"]:
+    if "registered" in known and voters + nominal.get("non_voting", 0) > known["registered"]:
         return False, "voters_exceed_registered"
     return True, "AN_SENAT_PUBLIC_COUNTS_V1: relations applicables vérifiées; inconnus conservés"
 
