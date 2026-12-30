@@ -1,5 +1,5 @@
 # Public snapshot security maintenance 2026-12-26: Django, sqlparse, defusedxml.
-# Linux aarch64 / CPython 3.12 (cible NAS 3.12.15), maintenance du 2026-10-18.
+# Linux aarch64 / CPython 3.12, maintenance du 2026-10-18.
 # Roues telechargees depuis Windows avec cible explicite ; execution native a qualifier.
 --require-hashes
 --only-binary=:all:
