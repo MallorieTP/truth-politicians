@@ -31,6 +31,7 @@ from atelier.services.feeds.official_formats import (
 from atelier.services.feeds.pipeline import normalize_and_ingest
 from atelier.services.feeds.registry import feed_by_id
 from atelier.services.feeds.scheduler import coverage_matrix, ensure_feed_cursors, run_feed
+from atelier.tests.public_fixtures import require_fixture
 from atelier.tests.support import AtelierTestCase
 
 SAMPLES = Path(__file__).resolve().parents[1] / "fixtures" / "build002" / "official_samples"
@@ -39,7 +40,7 @@ SAMPLES = Path(__file__).resolve().parents[1] / "fixtures" / "build002" / "offic
 @override_settings(DV_NETWORK_MODE="disabled")
 class Build002R2OfficialParseTests(AtelierTestCase):
     def test_an_votes_official_sample_parses(self):
-        path = SAMPLES / "an_votes_official_one.json"
+        path = require_fixture(SAMPLES / "an_votes_official_one.json")
         result = extract_items_from_path(path, "an_votes")
         self.assertEqual(result["parse_status"], "ok")
         self.assertGreaterEqual(result["item_count"], 1)
@@ -49,38 +50,43 @@ class Build002R2OfficialParseTests(AtelierTestCase):
         self.assertIn("official_normalized", item)
 
     def test_an_amo_official_zip_parses_person(self):
-        path = SAMPLES / "an_amo_official_one.json.zip"
+        path = require_fixture(SAMPLES / "an_amo_official_one.json.zip")
         result = extract_items_from_path(path, "an_amo", media_type="application/zip")
         self.assertEqual(result["parse_status"], "ok")
         self.assertGreaterEqual(len(result["items"]), 1)
         self.assertTrue(result["items"][0]["uid"].startswith("PA"))
 
-    def test_an_amendements_questions_dossiers_samples(self):
-        for name, parser in (
-            ("an_amendements_official_one.json", "an_amendements"),
-            ("an_questions_official_one.json", "an_questions"),
-            ("an_dossiers_official_one.json", "an_dossiers"),
-        ):
-            result = extract_items_from_path(SAMPLES / name, parser)
-            self.assertEqual(result["parse_status"], "ok", msg=name)
-            self.assertGreaterEqual(result["item_count"], 1, msg=name)
+    def _check_sample(self, name, parser):
+        result = extract_items_from_path(require_fixture(SAMPLES / name), parser)
+        self.assertEqual(result["parse_status"], "ok", msg=name)
+        self.assertGreaterEqual(result["item_count"], 1, msg=name)
+
+    def test_an_amendements_sample(self):
+        self._check_sample("an_amendements_official_one.json", "an_amendements")
+
+    def test_an_questions_sample(self):
+        self._check_sample("an_questions_official_one.json", "an_questions")
+
+    def test_an_dossiers_sample(self):
+        self._check_sample("an_dossiers_official_one.json", "an_dossiers")
 
     def test_an_syceron_fragment_yields_speech_items(self):
-        result = extract_items_from_path(SAMPLES / "an_syceron_official_fragment.xml", "an_cr")
+        result = extract_items_from_path(require_fixture(SAMPLES / "an_syceron_official_fragment.xml"), "an_cr")
         self.assertEqual(result["parse_status"], "ok")
         self.assertGreaterEqual(len(result["items"]), 1)
         quote = result["items"][0]["exact_quote"]
         self.assertGreater(len(quote), 40)
         self.assertNotIn("fixture", quote.casefold())
 
-    def test_senat_odsen_and_scrutin_html(self):
-        odsen = extract_items_from_path(SAMPLES / "senat_odsen_official_two.json", "senat_acteurs")
+    def test_senat_odsen_sample(self):
+        odsen = extract_items_from_path(require_fixture(SAMPLES / "senat_odsen_official_two.json"), "senat_acteurs")
         self.assertEqual(odsen["parse_status"], "ok")
         self.assertEqual(len(odsen["items"]), 2)
         self.assertEqual(odsen["items"][0]["uid"], "21071F")
 
+    def test_senat_scrutin_html(self):
         scrutin = extract_items_from_path(
-            SAMPLES / "senat_scrutin_detail_official.html",
+            require_fixture(SAMPLES / "senat_scrutin_detail_official.html"),
             "senat_scrutins",
             source_url="https://www.senat.fr/scrutin-public/2025/scr2025-340.html",
         )
@@ -88,24 +94,25 @@ class Build002R2OfficialParseTests(AtelierTestCase):
         self.assertEqual(scrutin["items"][0]["numero"], "340")
         self.assertEqual(scrutin["items"][0]["syntheseVote"]["nombreVotants"], 345)
 
-    def test_senat_akn_dosleg_elysee_samples(self):
-        akn = extract_items_from_path(SAMPLES / "senat_akn_depots_head.xml", "senat_akn")
-        self.assertGreaterEqual(akn["item_count"], 1)
-        dosleg = extract_items_from_path(SAMPLES / "senat_dosleg_index_official.html", "senat_dosleg")
-        self.assertGreaterEqual(dosleg["item_count"], 1)
-        elysee = extract_items_from_path(SAMPLES / "elysee_index_official.html", "elysee_speech")
-        self.assertGreaterEqual(elysee["item_count"], 1)
+    def test_senat_akn_sample(self):
+        self._check_sample("senat_akn_depots_head.xml", "senat_akn")
+
+    def test_senat_dosleg_sample(self):
+        self._check_sample("senat_dosleg_index_official.html", "senat_dosleg")
+
+    def test_elysee_sample(self):
+        self._check_sample("elysee_index_official.html", "elysee_speech")
 
     def test_zip_no_longer_returns_empty_without_parser(self):
-        raw = (SAMPLES / "an_votes_official_one.json.zip").read_bytes()
+        raw = require_fixture(SAMPLES / "an_votes_official_one.json.zip").read_bytes()
         result = extract_items_from_bytes(raw, "an_votes", media_type="application/zip")
         self.assertGreater(len(result["items"]), 0)
 
-    def test_pipeline_official_an_votes_and_senat_odsen_ingest(self):
+    def test_pipeline_official_an_votes_ingest(self):
         ensure_feed_cursors()
         # AN votes via snapshot live-like
         an_spec = feed_by_id("AN_VOTES_XVII")
-        an_raw = (SAMPLES / "an_votes_official_one.json.zip").read_bytes()
+        an_raw = require_fixture(SAMPLES / "an_votes_official_one.json.zip").read_bytes()
         an_doc_id = _store_live_document(an_spec, an_raw, media_type="application/zip")
         an_doc = DocumentVersion.objects.get(pk=an_doc_id)
         self.assertTrue(an_doc.parser_version.startswith("live:"))
@@ -122,9 +129,10 @@ class Build002R2OfficialParseTests(AtelierTestCase):
         self.assertEqual(an_result["payload_source"], "official_format")
         self.assertGreaterEqual(StagedScrutiny.objects.filter(source_uid="VTANR5L17V2657").count(), 1)
 
-        # Sénat ODSEN
+    def test_pipeline_official_senat_odsen_ingest(self):
+        ensure_feed_cursors()
         se_spec = feed_by_id("SENAT_SENATEURS")
-        se_raw = (SAMPLES / "senat_odsen_official_two.json").read_bytes()
+        se_raw = require_fixture(SAMPLES / "senat_odsen_official_two.json").read_bytes()
         se_doc_id = _store_live_document(se_spec, se_raw, media_type="application/json")
         se_result = normalize_and_ingest(
             feed_id="SENAT_SENATEURS",
@@ -139,7 +147,7 @@ class Build002R2OfficialParseTests(AtelierTestCase):
     def test_institutional_speech_declaration_from_syceron_sample(self):
         ensure_feed_cursors()
         spec = feed_by_id("AN_COMPTES_RENDUS_XVII")
-        raw = (SAMPLES / "an_syceron_official_fragment.xml").read_bytes()
+        raw = require_fixture(SAMPLES / "an_syceron_official_fragment.xml").read_bytes()
         doc_id = _store_live_document(spec, raw, media_type="application/xml")
         before_rc = RelationCandidate.objects.count()
         result = normalize_and_ingest(
@@ -162,7 +170,7 @@ class Build002R2OfficialParseTests(AtelierTestCase):
     def test_idempotent_official_ingest(self):
         ensure_feed_cursors()
         spec = feed_by_id("SENAT_SENATEURS")
-        raw = (SAMPLES / "senat_odsen_official_two.json").read_bytes()
+        raw = require_fixture(SAMPLES / "senat_odsen_official_two.json").read_bytes()
         doc_id = _store_live_document(spec, raw, media_type="application/json")
         first = normalize_and_ingest(
             feed_id="SENAT_SENATEURS", document_id=doc_id, parser_id="senat_acteurs", execution_mode="live"
