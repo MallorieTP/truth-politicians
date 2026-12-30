@@ -1,5 +1,72 @@
 # Recette contributeur / Contributor recipes
 
+## Suite complète hors réseau / Full offline suite
+
+Depuis `outil/`, utiliser une console PowerShell dédiée et Python 3.12
+avec les dépendances de `requirements-qualification-windows-py312.lock`.
+Le répertoire temporaire est unique et la base SQLite reste en mémoire.
+
+```powershell
+Get-ChildItem Env:DV_* | ForEach-Object { Remove-Item -LiteralPath "Env:$($_.Name)" }
+$root = Join-Path $PWD ("runtime/suite-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+$env:TEMP = $env:TMP = $env:DV_RUNTIME_DIR = $root
+$env:DV_ENV = "test"
+$env:DV_NETWORK_MODE = "disabled"
+$env:DV_AUDIT_ALLOW_LOOPBACK = "0"
+$env:DV_DATABASE_PATH = ":memory:"
+$env:PYTHONPATH = (Resolve-Path scripts/offline_guard).Path
+python -B manage.py test atelier
+if ($LASTEXITCODE -ne 0) { throw "Échec de la suite complète" }
+python -B ci_public.py
+if ($LASTEXITCODE -ne 0) { throw "Échec de la CI publique" }
+```
+
+Sous Windows sans droit de créer des liens symboliques, le résultat attendu
+est de **1 323 tests, 0 échec, 0 erreur et 67 ignorés**. Utiliser
+`python -B manage.py test atelier -v 2` pour voir chaque motif. La CI
+publique exige séparément 11 groupes complets (117 tests à cette révision),
+sans aucun test ignoré. Après vérification, conserver les résultats utiles
+et retirer uniquement le répertoire temporaire créé pour cette exécution.
+
+| Tests ignorés | Motif |
+| ---: | --- |
+| 24 | Contrat PHP historique désactivé (`DV_RACC001_PHP_CONTRACT`), six tests dans quatre classes |
+| 26 | Intégration WordPress locale désactivée (`DV_RACC001_LIVE_WORDPRESS`), dont les tests hérités |
+| 1 | Script PHP canonique absent (`site_canonical_test_missing`, chemin réservé `fixtures/optional-external-resources/not-provided-1`) |
+| 2 | Création de liens symboliques indisponible sur l’hôte. Si elle est autorisée, attendre 65 ignorés au total |
+| 13 | Compatibilité avec les échantillons officiels BUILD-002 R2, dont deux contrôles du même fichier ODSEN |
+| 1 | État de publication de l’original LIOT dans A46. Le refus du synthétique en production reste testé séparément |
+
+Les pièces non distribuées utilisées par ces 14 derniers contrôles sont
+`fixtures/DV_CAS_AN16_3289_LIOT.original.json` et, sous
+`atelier/fixtures/build002/official_samples/`, les fichiers suivants.
+
+- Assemblée nationale — `an_votes_official_one.json`, `an_votes_official_one.json.zip`,
+  `an_amo_official_one.json.zip`, `an_amendements_official_one.json`,
+  `an_questions_official_one.json`, `an_dossiers_official_one.json`,
+  `an_syceron_official_fragment.xml`.
+- Sénat — `senat_odsen_official_two.json`, `senat_scrutin_detail_official.html`,
+  `senat_akn_depots_head.xml`, `senat_dosleg_index_official.html`.
+- Élysée — `elysee_index_official.html`.
+
+Chaque contrôle s’exécute dès que sa pièce est présente. Seule son absence
+déclenche le motif `pièce non distribuée dans le dépôt public : <nom>`.
+Les six séparations de contrôles R2 et celle d’A46 ajoutent sept tests.
+
+Les tests de comportement utilisent des données fictives créées à la volée.
+Ils ne nécessitent plus les fichiers suivants sous `atelier/fixtures/build002/`.
+
+- R1 — `an_amo10_xvii.json`, `an_votes_xvii.json`, `an_comptes_rendus_xvii.json`
+  et `senat_comptes_rendus.json`.
+- R3 — `r3/actors_260.json.zip` et `r3/syceron_7_members.xml.zip`.
+- R3 et R4 — `official_samples/details/elysee_index_mini.html`,
+  `official_samples/details/URL_MAP.json` et `official_samples/details/elysee_detail_transparence.html`.
+
+R2 teste aussi un scrutin en ZIP et la réingestion ODSEN sur des exemples
+inventés. R2, R3 et R5 partagent un extrait XML Syceron fictif pour les
+contrôles de déclaration, de qualification et de rattachement à la preuve.
+
 ## Décomptes partiels et rubriques du Sénat / Partial counts and Senate headings
 
 Depuis `outil/`, lancer `python -m unittest atelier.tests.test_vote_consistency`
