@@ -5,9 +5,11 @@ import argparse
 import hashlib
 import json
 import zipfile
+from itertools import chain
 from pathlib import Path
 
 
+LICENSE_ENTRIES = {"LICENSE", "NOTICE.md", "THIRD_PARTY.md", "THIRD_PARTY_INVENTORY.json", "THIRD_PARTY_LICENSES"}
 FIXED_ZIP_TIME = (2026, 9, 13, 0, 0, 0)
 EXCLUDED_PARTS = {
     ".git",
@@ -84,14 +86,47 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _license_files(root: Path) -> dict[str, bytes]:
+    # Dans une archive extraite, les mentions sont déjà à côté du code.
+    base = root if (root / "LICENSE").is_file() else root.parent
+
+    def read(name: str) -> bytes:
+        path = base / name
+        if path.resolve() != path or not path.is_file():
+            raise RuntimeError(f"release_invalid_license_file:{name}")
+        return path.read_bytes()
+
+    files = {name: read(name) for name in LICENSE_ENTRIES - {"THIRD_PARTY_LICENSES"}}
+    inventory = json.loads(files["THIRD_PARTY_INVENTORY.json"])
+    for package in inventory["packages"].values():
+        for notice in package["licenses"]:
+            name = notice["path"]
+            relative = Path(name)
+            if (not name.startswith("THIRD_PARTY_LICENSES/") or "\\" in name
+                    or ":" in name or ".." in relative.parts or release_relative_path_excluded(relative)):
+                raise RuntimeError("release_invalid_notice_path")
+            data = read(name)
+            if hashlib.sha256(data).hexdigest() != notice["sha256"]:
+                # Git peut avoir converti les fins de ligne lors de l'extraction.
+                data = data.replace(b"\r\n", b"\n")
+                if hashlib.sha256(data).hexdigest() != notice["sha256"]:
+                    raise RuntimeError(f"release_notice_hash_mismatch:{name}")
+            files[name] = data
+    return files
+
+
 def _included_files(root: Path) -> list[tuple[Path, str]]:
     entries = [
         line.strip()
         for line in (root / "release-include.txt").read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     ]
+    if not LICENSE_ENTRIES.issubset(entries):
+        raise RuntimeError("release_missing_license_entries")
     result: dict[str, Path] = {}
     for entry in entries:
+        if entry in LICENSE_ENTRIES:
+            continue
         candidate = (root / entry).resolve()
         if candidate != root and root not in candidate.parents:
             raise RuntimeError("release_entry_outside_project")
@@ -116,18 +151,20 @@ def build(output: Path) -> tuple[int, str, int]:
     if output.exists():
         raise RuntimeError("release_output_already_exists")
     files = _included_files(root)
+    licenses = _license_files(root)
     with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-        for path, name in files:
+        manifest = {}
+        for name, data in chain(((name, path.read_bytes()) for path, name in files), sorted(licenses.items())):
             info = zipfile.ZipInfo(name, FIXED_ZIP_TIME)
             info.create_system = 0
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o100644 << 16
-            archive.writestr(info, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
-        manifest = {name: _sha256(path) for path,name in files}
+            archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+            manifest[name] = hashlib.sha256(data).hexdigest()
         info=zipfile.ZipInfo('MANIFEST.sha256.json',FIXED_ZIP_TIME)
         info.create_system=0;info.external_attr=0o100644<<16
         archive.writestr(info,json.dumps(manifest,sort_keys=True,indent=2).encode('utf-8'),compress_type=zipfile.ZIP_DEFLATED,compresslevel=9)
-    return len(files)+1, _sha256(output), output.stat().st_size
+    return len(manifest)+1, _sha256(output), output.stat().st_size
 
 
 def main() -> None:

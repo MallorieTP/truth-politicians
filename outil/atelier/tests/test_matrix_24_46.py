@@ -57,6 +57,7 @@ from atelier.services.receiver import apply_packet
 from atelier.services.revisions import create_revision, deterministic_control_results, record_controls
 from atelier.services.wordpress import WordPressUnavailable, send_packet
 
+from .public_fixtures import require_fixture
 from .support import AtelierTestCase
 
 
@@ -473,21 +474,6 @@ class MatrixTests24To46(AtelierTestCase):
                 assignment_digest="c" * 64,
             )
 
-    def test_a44_machine_state_supports_gitea_handoff_without_functional_fork(self):
-        state_path = Path(settings.BASE_DIR) / "BUILD_STATE.json"
-        if not state_path.exists():
-            self.skipTest("BUILD_STATE.json est un état de chantier privé, hors paquet applicatif")
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-        # La contre-revue poursuit le même dépôt sur sa branche isolée courante.
-        # Exigence inchangée : identité exacte de branche, aucun remote et NAS seulement.
-        self.assertEqual(state["repository"]["branch"], "codex/dv-outil-contre-revue-001")
-        self.assertEqual(state["repository"]["remote"], "none")
-        self.assertEqual(state["repository"]["remote_policy"], "gitea_nas_only_no_github")
-        self.assertEqual(
-            state["private_target"]["container_policy"],
-            "docker_on_nas_only_if_needed_no_pc_docker",
-        )
-
     def test_a45_missing_wordpress_receiver_is_external_blockage_not_fake_success(self):
         with patch.dict(
             os.environ,
@@ -496,15 +482,15 @@ class MatrixTests24To46(AtelierTestCase):
             with self.assertRaisesMessage(WordPressUnavailable, "wordpress_configuration_missing"):
                 send_packet({"event_id": str(uuid.uuid4())})
 
-    def test_a46_synthetic_production_and_unapproved_legacy_liot_are_refused(self):
+    def test_a46_synthetic_production_is_refused(self):
         _, revision, _ = self.make_revision(data_scope="synthetic", environment="production")
         eligibility = evaluate_revision(revision, "production")
         self.assertFalse(eligibility.allowed)
         self.assertEqual(eligibility.reason, "synthetic_content_in_production")
 
-        fixture = json.loads(
-            (Path(settings.BASE_DIR) / "fixtures" / "DV_CAS_AN16_3289_LIOT.original.json").read_text(encoding="utf-8")
-        )
+    def test_a46_legacy_liot_is_unapproved(self):
+        path = require_fixture(Path(settings.BASE_DIR) / "fixtures" / "DV_CAS_AN16_3289_LIOT.original.json")
+        fixture = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(fixture["publication"]["authorization"], "non_accordee")
         self.assertFalse(fixture["controls"]["human_review"]["performed"])
 

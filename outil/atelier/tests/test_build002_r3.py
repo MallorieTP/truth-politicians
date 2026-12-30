@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
-from pathlib import Path
 from unittest import mock
 
 from django.core.management import call_command
@@ -24,16 +23,19 @@ from atelier.services.feeds.adapters import AdapterResult, _store_live_document
 from atelier.services.feeds.official_formats import (
     PRODUCTION_CHUNK_SIZE,
     extract_items_from_bytes,
-    extract_items_from_path,
 )
 from atelier.services.feeds.pipeline import normalize_and_ingest
 from atelier.services.feeds.registry import feed_by_id
 from atelier.services.feeds.scheduler import cadence_bucket, ensure_feed_cursors, run_feed
+from atelier.tests.build002_samples import (
+    DETAIL_HTML,
+    DETAIL_INDEX,
+    actors_zip,
+    detail_files,
+    syceron_xml,
+    zip_members,
+)
 from atelier.tests.support import AtelierTestCase
-
-SAMPLES = Path(__file__).resolve().parents[1] / "fixtures" / "build002" / "official_samples"
-R3 = Path(__file__).resolve().parents[1] / "fixtures" / "build002" / "r3"
-DETAILS = SAMPLES / "details"
 
 
 @override_settings(DV_NETWORK_MODE="disabled")
@@ -142,7 +144,7 @@ class Build002R3ChunkingTests(AtelierTestCase):
     def test_production_chunk_processes_all_260_without_silent_truncate(self):
         ensure_feed_cursors()
         spec = feed_by_id("AN_AMO10_XVII")
-        raw = (R3 / "actors_260.json.zip").read_bytes()
+        raw = actors_zip(260)
         # Probe mode still truncates for R2 compat
         probe = extract_items_from_bytes(raw, "an_amo", media_type="application/zip", mode="probe", limit=200)
         self.assertEqual(probe["item_count"], 200)
@@ -167,7 +169,7 @@ class Build002R3ChunkingTests(AtelierTestCase):
     def test_chunk_resume_after_interruption_no_duplicates(self):
         ensure_feed_cursors()
         spec = feed_by_id("AN_AMO10_XVII")
-        raw = (R3 / "actors_260.json.zip").read_bytes()
+        raw = actors_zip(260)
         doc_id = _store_live_document(spec, raw, media_type="application/zip")
         first = normalize_and_ingest(
             feed_id="AN_AMO10_XVII",
@@ -194,7 +196,7 @@ class Build002R3ChunkingTests(AtelierTestCase):
         self.assertEqual(Person.objects.filter(stable_id__startswith="person:PA").count(), 260)
 
     def test_syceron_zip_reads_more_than_five_members(self):
-        raw = (R3 / "syceron_7_members.xml.zip").read_bytes()
+        raw = zip_members({f"seance-{n}.xml": syceron_xml(n) for n in range(1, 8)})
         result = extract_items_from_bytes(raw, "an_cr", media_type="application/zip", mode="production", limit=None)
         self.assertEqual(result["parse_status"], "ok")
         self.assertGreaterEqual(result["total_seen"], 7)
@@ -250,6 +252,7 @@ class Build002R3DiscoverySpeechTests(AtelierTestCase):
         )
         self.assertEqual(result_s["declarations_created"], 0)
 
+    @detail_files()
     def test_index_plus_detail_fixture_creates_sourced_declaration(self):
         ensure_feed_cursors()
         # Seed a measure so RelationCandidate can appear (R3-04)
@@ -278,9 +281,11 @@ class Build002R3DiscoverySpeechTests(AtelierTestCase):
             concrete_effect="renforce la transparence budgétaire nationale",
         )
 
-        index = extract_items_from_path(DETAILS / "elysee_index_mini.html", "elysee_speech", mode="production", limit=None)
+        index = extract_items_from_bytes(
+            DETAIL_INDEX, "elysee_speech", media_type="text/html", mode="production", limit=None
+        )
         spec = feed_by_id("ELYSEE_DISCOURS")
-        doc_id = _store_live_document(spec, (DETAILS / "elysee_index_mini.html").read_bytes(), media_type="text/html")
+        doc_id = _store_live_document(spec, DETAIL_INDEX, media_type="text/html")
         result = normalize_and_ingest(
             feed_id="ELYSEE_DISCOURS",
             document_id=doc_id,
@@ -293,9 +298,8 @@ class Build002R3DiscoverySpeechTests(AtelierTestCase):
         decl = Declaration.objects.order_by("-id").first()
         self.assertIsNotNone(decl)
         self.assertIn("transparence budgétaire", decl.exact_quote.casefold())
-        self.assertEqual(decl.speaker_label, "Emmanuel Macron")
-        detail_html = (DETAILS / "elysee_detail_transparence.html").read_text(encoding="utf-8")
-        self.assertIn(decl.exact_quote[:40], detail_html.replace("\n", " ") or decl.exact_quote)
+        self.assertEqual(decl.speaker_label, "Oratrice fictive")
+        self.assertIn(decl.exact_quote, DETAIL_HTML)
         # Candidat non qualifié
         self.assertFalse(RelationCandidate.objects.filter(status="qualified").exists())
         self.assertGreaterEqual(RelationCandidate.objects.filter(status="proposed").count(), 1)
@@ -349,7 +353,7 @@ class Build002R3DiscoverySpeechTests(AtelierTestCase):
             concrete_effect="renforce la transparence budgétaire nationale",
         )
         spec = feed_by_id("AN_COMPTES_RENDUS_XVII")
-        raw = (SAMPLES / "an_syceron_official_fragment.xml").read_bytes()
+        raw = syceron_xml()
         doc_id = _store_live_document(spec, raw, media_type="application/xml")
         before = RelationCandidate.objects.count()
         result = normalize_and_ingest(

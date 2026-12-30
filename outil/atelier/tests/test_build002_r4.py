@@ -1,10 +1,6 @@
 """BUILD-002-R4 — detail_fetch live + drainage snapshots hors cadence réseau."""
 from __future__ import annotations
 
-import json
-import zipfile
-from io import BytesIO
-from pathlib import Path
 from unittest import mock
 
 from django.test import override_settings
@@ -30,25 +26,8 @@ from atelier.services.feeds.scheduler import (
     ensure_feed_cursors,
     run_feed,
 )
+from atelier.tests.build002_samples import DETAIL_INDEX, DETAIL_URL, actors_zip, detail_files
 from atelier.tests.support import AtelierTestCase
-
-SAMPLES = Path(__file__).resolve().parents[1] / "fixtures" / "build002" / "official_samples"
-DETAILS = SAMPLES / "details"
-
-
-def _actors_zip(n: int) -> bytes:
-    buf = BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        for i in range(1, n + 1):
-            payload = {
-                "acteur": {
-                    "uid": {"#text": f"PA{i:06d}"},
-                    "etatCivil": {"ident": {"prenom": f"P{i}", "nom": f"N{i}"}},
-                }
-            }
-            zf.writestr(f"json/acteur/PA{i:06d}.json", json.dumps(payload, ensure_ascii=False))
-    return buf.getvalue()
-
 
 DETAIL_HTML_OK = (
     b'<!DOCTYPE html><html><body><h1>Discours test</h1>'
@@ -244,26 +223,21 @@ class Build002R4DetailFetchTests(AtelierTestCase):
         self.assertEqual(Declaration.objects.count(), 1)
 
     @override_settings(DV_NETWORK_MODE="direct")
+    @detail_files()
     def test_fixture_lookup_forbidden_in_live_mode(self):
-        url = "https://www.elysee.fr/emmanuel-macron/2024/03/15/transparence"
-        self.assertIsNotNone(lookup_detail_fixture("elysee_speech", url))
-        with mock.patch(
-            "atelier.services.feeds.detail_fetch._http_get_bounded",
-            side_effect=AssertionError("fixture must not be used as live fallback"),
+        self.assertIsNotNone(lookup_detail_fixture("elysee_speech", DETAIL_URL))
+        with (
+            mock.patch("atelier.services.feeds.detail_fetch.lookup_detail_fixture") as lookup,
+            mock.patch("atelier.services.feeds.detail_fetch._http_get_bounded", side_effect=OSError("simulated")),
         ):
-            # Sans mock HTTP réussi : live n'utilise jamais lookup_detail_fixture
-            # (on vérifie via resolve_detail quand network échoue → failed, pas fixture)
-            with mock.patch(
-                "atelier.services.feeds.detail_fetch._http_get_bounded",
-                side_effect=OSError("simulated"),
-            ):
-                result = resolve_detail(
-                    url,
-                    feed_id="ELYSEE_DISCOURS",
-                    parser_id="elysee_speech",
-                    parent_document=None,
-                    execution_mode="live",
-                )
+            result = resolve_detail(
+                DETAIL_URL,
+                feed_id="ELYSEE_DISCOURS",
+                parser_id="elysee_speech",
+                parent_document=None,
+                execution_mode="live",
+            )
+        lookup.assert_not_called()
         self.assertNotEqual(result.status, "fixture")
         self.assertIn(result.status, {"failed", "blocked"})
 
@@ -276,7 +250,7 @@ class Build002R4DrainTests(AtelierTestCase):
 
     def test_1200_objects_drained_without_daily_cadence_wait(self):
         spec = feed_by_id("AN_AMO10_XVII")
-        raw = _actors_zip(1200)
+        raw = actors_zip(1200)
         doc_id = _store_live_document(spec, raw, media_type="application/zip")
         FeedCursor.objects.filter(feed_id="AN_AMO10_XVII").update(
             ingestion_active=True,
@@ -312,7 +286,7 @@ class Build002R4DrainTests(AtelierTestCase):
 
     def test_interrupt_then_continuation_without_refetch(self):
         spec = feed_by_id("AN_AMO10_XVII")
-        raw = _actors_zip(1200)
+        raw = actors_zip(1200)
         doc_id = _store_live_document(spec, raw, media_type="application/zip")
         digest = "b" * 64
         # Premier passage : 1 chunk seulement (budget max_chunks=1)
@@ -362,8 +336,8 @@ class Build002R4DrainTests(AtelierTestCase):
 
     def test_new_snapshot_supersedes_incomplete_explicitly(self):
         spec = feed_by_id("AN_AMO10_XVII")
-        doc_old = _store_live_document(spec, _actors_zip(100), media_type="application/zip")
-        doc_new = _store_live_document(spec, _actors_zip(50), media_type="application/zip")
+        doc_old = _store_live_document(spec, actors_zip(100), media_type="application/zip")
+        doc_new = _store_live_document(spec, actors_zip(50), media_type="application/zip")
         FeedCursor.objects.filter(feed_id="AN_AMO10_XVII").update(
             ingestion_active=True,
             cadence="hourly",
@@ -407,15 +381,11 @@ class Build002R4DrainTests(AtelierTestCase):
 
 @override_settings(DV_NETWORK_MODE="disabled")
 class Build002R4FixtureOfflineStillWorks(AtelierTestCase):
+    @detail_files()
     def test_offline_fixture_detail_via_url_map(self):
         ensure_feed_cursors()
-        index_html = (
-            b"<!DOCTYPE html><html><body>"
-            b'<a href="https://www.elysee.fr/emmanuel-macron/2024/03/15/transparence">'
-            b"Discours sur la transparence budgetaire</a></body></html>"
-        )
         spec = feed_by_id("ELYSEE_DISCOURS")
-        doc_id = _store_live_document(spec, index_html, media_type="text/html")
+        doc_id = _store_live_document(spec, DETAIL_INDEX, media_type="text/html")
         result = normalize_and_ingest(
             feed_id="ELYSEE_DISCOURS",
             document_id=doc_id,
