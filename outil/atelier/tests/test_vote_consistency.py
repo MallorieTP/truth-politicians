@@ -82,9 +82,37 @@ class SenateHeadingTests(TestCase):
         absolute = profile(2).replace('href="/', 'href="https://www.senat.fr/')
         self.assert_votes("<h3>Pour</h3>" + profile(1) + absolute, [("00001a", "for"), ("00002a", "for")])
 
+    def test_vote_text_between_profiles_changes_or_invalidates_the_heading(self):
+        prefix = "<h3>Pour</h3>" + profile(1)
+        changed = [("00001a", "for"), ("00002a", "against")]
+        for tag in ("p", "div", "span", "dt", "li", "strong"):
+            for label, expected in (("Contre", changed), ("Contre (1)", changed), ("Contre :", changed),
+                                    ("Contre : 1", changed), ("Pour ou contre", []), ("Contre ?", [])):
+                with self.subTest(tag=tag, label=label):
+                    self.assert_votes(prefix + f"<{tag}>{label}</{tag}>" + profile(2), expected)
+        self.assert_votes(prefix + " Contre : " + profile(2), changed)
+        self.assert_votes(prefix + '<a href="#"><strong>Contre</strong></a><p hidden>Contre</p>' + profile(2),
+                          [("00001a", "for"), ("00002a", "for")])
+
+    def test_heading_holding_a_link_still_changes_the_vote(self):
+        self.assert_votes("<h3>Pour</h3>" + profile(1) + '<h3><a href="#liste">Contre</a></h3>' + profile(2),
+                          [("00001a", "for"), ("00002a", "against")])
+
+    def test_names_must_match_the_totals_published_on_the_page(self):
+        def page(against):
+            return ("<h2>Résultat du scrutin</h2><p>Pour l'adoption : 1</p>" + f"<p>Contre : {against}</p>"
+                    "<h2>Analyse détaillée</h2><h3>Pour</h3>" + profile(1) + "<h3>Contre</h3>" + profile(2))
+        self.assert_votes(page(1), [("00001a", "for"), ("00002a", "against")])
+        # Un intertitre méconnu ou un élu oublié : la page entière est refusée.
+        for data in (page(2), page(1).replace("<h3>Contre</h3>", "<h3>Pour</h3>"), page(1).replace("<h3>Contre</h3>", "")):
+            with self.subTest(data=data):
+                self.assertEqual(_html_records(data.encode()), [])
+                with self.assertRaisesRegex(ValueError, "senate_nominal_total_mismatch"):
+                    parse_nominal(data.encode())
+
     def test_invalid_list_never_returns_a_partial_vote(self):
         for tail in (profile(1), profile(2).removesuffix("</a>"), profile(2).replace(".html", ".ht"),
-                     "<h3>Contre" + profile(2), "<p>Contre</p>" + profile(2),
+                     "<h3>Contre" + profile(2), "<p>Contre : 2</p>" + profile(2),
                      "<p><b>Contre</b> : " + profile(2) + "</p>",
                      "<h3>Pour (?)</h3>" + profile(2), "<p><span><b>Contre ?</b></span></p>" + profile(2),
                      "</section><section>" + profile(2), "<p><b>Pour ou contre</b></p>" + profile(2),
