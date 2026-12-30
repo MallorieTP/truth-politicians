@@ -171,6 +171,25 @@ class ProvenanceTests(SimpleTestCase):
                 data = '<ul><li>' + block('<span>Pour</span>', 1) + block(labels, 2) + '</li></ul>'
                 self.assertEqual([r['category'] for r in _html_records(data.encode())], ['for', category])
 
+    def test_assembly_count_next_to_the_label_keeps_the_vote(self):
+        page = AN_HTML.replace(b'Pour</span>', b'Pour</span><span class="badge">1</span>')
+        self.assertEqual([row['category'] for row in _html_records(page) if row['kind'] == 'person'], ['for'])
+
+    def test_assembly_correction_does_not_prove_a_vote(self):
+        header, listing = AN_HTML.split(b'<ul><li>')
+        listing = b'<ul><li>' + listing.removesuffix(b'</html>')
+        original = listing.replace(b'PA1', b'PA2').replace(b'PM1', b'PM2')
+        for opening, closing in (('<h2>Mises au point : auraient souhaité voter</h2><h3>Groupe</h3>', ''),
+                                 ('<div class="mises-au-point">', '</div>')):
+            with self.subTest(opening=opening):
+                data = header + original + opening.encode() + listing + closing.encode() + b'</html>'
+                (self.root/'original.html').write_bytes(data)
+                self.vote.update(sha256=hashlib.sha256(data).hexdigest())
+                self.descriptors[1].update(sha256=self.vote['sha256'], byte_size=len(data))
+                report = self.build(self.freeze())
+                self.assertEqual(self.cert('/normalized_category', report)['status'], 'missing')
+                self.assertEqual([r['id'] for r in _html_records(data) if r['kind'] == 'person'], ['AN:PERSON:PA2'])
+
     def test_group_disagreement_blocks_individual_vote(self):
         data = SENATE_HTML.replace(b'<b>Contre</b>', b'<b>Pour</b>')
         (self.root/'original.html').write_bytes(data)

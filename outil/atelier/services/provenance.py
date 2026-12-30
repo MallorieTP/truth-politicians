@@ -22,7 +22,7 @@ from django.core.exceptions import ValidationError
 
 from .canonical import canonical_bytes, sha256_digest
 from .parsers.html import _Tree, _ancestors, _inert, _text
-from .parsers.senate_nominal import MAX_DOCUMENT_BYTES, nominal_rows, vote_category as _category
+from .parsers.senate_nominal import COUNT_PATTERNS, HEADINGS, MAX_DOCUMENT_BYTES, nominal_rows, vote_category as _category
 
 SCHEMA = 'dv.provenance-report/1'
 CERTIFICATE_SCHEMA = 'dv.provenance-certificate/1'
@@ -144,6 +144,30 @@ def _date_evidence(text, observed):
     return None
 
 
+_CORRECTION = re.compile(r'mises?[\s_-]*au[\s_-]*point(?![a-z])', re.IGNORECASE)
+
+
+def _assembly_correction(node):
+    level = None
+    for parent in _ancestors(node.parent):
+        if any(_CORRECTION.search(parent.attrs.get(key) or '') for key in ('id', 'class', 'aria-label', 'title')):
+            return True
+        # Un sous-titre de groupe ne clôt pas la rubrique des mises au point.
+        for part in reversed(parent.parts[:parent.parts.index(node)]):
+            if isinstance(part, str):
+                if _CORRECTION.match(part.strip()):
+                    return True
+            elif part.tag in HEADINGS and (level is None or part.tag < level):
+                if _CORRECTION.search(part.text()):
+                    return True
+                level = part.tag
+            elif level is None and (part.attrs.get('role') == 'heading' or part.tag in {'p', 'b', 'strong', 'span'}):
+                if _CORRECTION.match(part.text()):
+                    return True
+        node = parent
+    return False
+
+
 def _assembly_heading(item):
     listing = item.parent
     if listing.tag not in {'ul', 'ol'} or not item.start < item.end <= listing.end:
@@ -158,6 +182,8 @@ def _assembly_heading(item):
             continue
         if sibling.tag in {'ul', 'ol'}:
             break
+        if sibling.tag in {'span', 'b'} and re.fullmatch(r'\(?\d+\)?', sibling.text()):
+            continue  # effectif affiché à côté du libellé
         if label or sibling.tag not in {'span', 'b'} or not sibling.start < sibling.end <= listing.start:
             return None
         label = sibling
@@ -201,6 +227,8 @@ def _html_records(data, *, source_url=''):
                     'locator': _locator(node, href=href, scrutiny_id=expected_id)})
         person = re.fullmatch(r'/dyn/deputes/(PA\d+)', href)
         if person:
+            if _assembly_correction(node):
+                continue
             enclosing = [n for n in _ancestors(node) if n.tag == 'li']
             raw_ids = enclosing[0].attrs.get('data-acteur-id', '') if enclosing else ''
             # The DOM ID and institutional link must agree.
@@ -292,15 +320,8 @@ def _html_records(data, *, source_url=''):
         group_starts = [n.start for n in tree.nodes if n.attrs.get('id', '').startswith('accordion-scrutin-')]
         group_starts += [n.start for n in tree.nodes if n.tag == 'a' and re.fullmatch(r'/dyn/org/PO\d+', n.attrs.get('href', ''))]
         cutoff = min(group_starts) if group_starts else len(tree.original)
-        patterns = {
-            'voters': [r'Nombre de votants\s*:\s*(\d+)', r'(\d+)\s+votants'],
-            'expressed': [r'Nombre de suffrages exprimés\s*:\s*(\d+)', r'(\d+)\s+suffrages exprimés'],
-            'for': [r"Pour l'adoption\s*:\s*(\d+)", r'(\d+)\s+pour'],
-            'against': [r'Contre\s*:\s*(\d+)', r'(\d+)\s+contre'],
-            'abstention': [r'Abstentions?\s*:\s*(\d+)', r'(\d+)\s+abstentions?'],
-        }
         counts, raw_counts = {}, {}
-        for field, choices in patterns.items():
+        for field, choices in COUNT_PATTERNS.items():
             matches = [(n, m) for n in tree.nodes if n.tag in {'div', 'p', 'li', 'td'}
                        and header_node.start < n.start < cutoff and len(n.text()) < 90
                        for pattern in choices if (m := re.fullmatch(pattern, n.text(), re.IGNORECASE))]
