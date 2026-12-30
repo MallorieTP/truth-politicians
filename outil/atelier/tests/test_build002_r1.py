@@ -27,6 +27,7 @@ from atelier.services.feeds.adapters import (
 )
 from atelier.services.feeds.registry import feed_by_id
 from atelier.services.feeds.scheduler import coverage_matrix, ensure_feed_cursors, run_cadence_once, run_feed
+from atelier.tests.build002_samples import feed_files
 from atelier.tests.support import AtelierTestCase
 
 @override_settings(DV_NETWORK_MODE="disabled")
@@ -97,6 +98,16 @@ class Build002R1OfflineTests(AtelierTestCase):
         }
         self.assertTrue(needed.issubset(LIVE_HTTP_ADAPTERS))
 
+    @feed_files({
+        "AN_COMPTES_RENDUS_XVII": [{
+            "speaker_label": "Oratrice fictive A",
+            "exact_quote": "Le projet fictif renforce la transparence budgétaire nationale.",
+        }],
+        "SENAT_COMPTES_RENDUS": [{
+            "speaker_label": "Orateur fictif B",
+            "exact_quote": "Notre simulation mesure la transparence budgétaire de ce projet.",
+        }],
+    })
     def test_pipeline_an_and_senat_produce_declarations_and_candidates(self):
         for feed_id in ("AN_COMPTES_RENDUS_XVII", "SENAT_COMPTES_RENDUS"):
             FeedCursor.objects.filter(feed_id=feed_id).update(
@@ -127,6 +138,7 @@ class Build002R1OfflineTests(AtelierTestCase):
         self.assertEqual(Declaration.objects.count(), before)
         self.assertEqual(RelationCandidate.objects.count(), before_rc)
 
+    @feed_files({"AN_VOTES_XVII": [{"uid": "SYNTH-1", "titre": "Vote fictif"}]})
     def test_an_votes_fixture_stages_scrutiny(self):
         FeedCursor.objects.filter(feed_id="AN_VOTES_XVII").update(
             ingestion_active=True, last_success_at=None, block_reason=""
@@ -136,6 +148,7 @@ class Build002R1OfflineTests(AtelierTestCase):
         self.assertEqual(result["parse_status"], "ok")
         self.assertGreaterEqual(StagedScrutiny.objects.count(), 1)
 
+    @feed_files({"AN_AMO10_XVII": [{"uid": "PA000001", "nom": "Fictif", "prenom": "Exemple"}]})
     def test_an_amo_creates_persons(self):
         FeedCursor.objects.filter(feed_id="AN_AMO10_XVII").update(
             ingestion_active=True, last_success_at=None, block_reason=""
