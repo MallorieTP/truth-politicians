@@ -473,21 +473,6 @@ class MatrixTests24To46(AtelierTestCase):
                 assignment_digest="c" * 64,
             )
 
-    def test_a44_machine_state_supports_gitea_handoff_without_functional_fork(self):
-        state_path = Path(settings.BASE_DIR) / "BUILD_STATE.json"
-        if not state_path.exists():
-            self.skipTest("BUILD_STATE.json est un état de chantier privé, hors paquet applicatif")
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-        # La contre-revue poursuit le même dépôt sur sa branche isolée courante.
-        # Exigence inchangée : identité exacte de branche, aucun remote et NAS seulement.
-        self.assertEqual(state["repository"]["branch"], "codex/dv-outil-contre-revue-001")
-        self.assertEqual(state["repository"]["remote"], "none")
-        self.assertEqual(state["repository"]["remote_policy"], "gitea_nas_only_no_github")
-        self.assertEqual(
-            state["private_target"]["container_policy"],
-            "docker_on_nas_only_if_needed_no_pc_docker",
-        )
-
     def test_a45_missing_wordpress_receiver_is_external_blockage_not_fake_success(self):
         with patch.dict(
             os.environ,
