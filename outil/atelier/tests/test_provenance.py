@@ -13,7 +13,7 @@ from django.test import SimpleTestCase, TestCase
 
 from atelier.services.canonical import sha256_digest
 from atelier.services.provenance import (build_provenance_report, validate_report,
-    project_affiliations_v2, validate_certificate_shape, _html_records)
+    project_affiliations_v2, validate_certificate_shape, _html_records, _pointer, _zip_records)
 
 
 def claims(value, location=''):
@@ -41,6 +41,97 @@ def archive(name='SYNTH Alice', uid='PA1', end=None):
     return buffer.getvalue()
 
 
+def scrutiny_zip(payload):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as writer:
+        writer.writestr('scrutin.json', json.dumps(payload))
+    return buffer.getvalue()
+
+
+class ScrutinyArchiveTests(SimpleTestCase):
+    def setUp(self):
+        self.voters = [{'acteurRef': 'PA1'}]
+        self.categories = {'pours': {'votant': self.voters}}
+        group = {'organeRef': 'PO1', 'vote': {'decompteNominatif': self.categories}}
+        self.row = {'uid': 'VTANR5L16V1', 'numero': '1', 'legislature': '16', 'dateScrutin': '2024-01-30',
+            'titre': 'Exemple', 'ventilationVotes': {'organe': {'groupes': {'groupe': group}}},
+            'syntheseVote': {'decompte': {'pour': '1'}}}
+
+    def test_grouped_and_legacy_locators(self):
+        row = self.row
+        rows = [dict(row, uid=f'VTANR5L16V{i}', numero=str(i)) for i in range(1, 14)]
+        for payload, expected, base in (
+                ({'scrutin': row}, [row], '/scrutin'), ({'scrutin': [row]}, [row], '/scrutin/0'),
+                ({'scrutins': {'scrutin': row}}, [row], '/scrutins/scrutin'),
+                ({'scrutins': {'scrutin': rows}}, rows, '/scrutins/scrutin'),
+                ({'scrutins': rows}, rows, '/scrutins')):
+            with self.subTest(base=base, count=len(expected)):
+                records = _zip_records(scrutiny_zip(payload))
+                self.assertEqual(len(records), 2 * len(expected))
+                for i, original in enumerate(expected):
+                    scrutiny, vote = records[2*i:2*i+2]
+                    self.assertEqual(scrutiny['id'], original['uid'])
+                    self.assertEqual(scrutiny['counts']['for'], 1)
+                    self.assertEqual((vote['id'], vote['category']), ('AN:PERSON:PA1', 'for'))
+                    for locator in (scrutiny['locator'], vote['locator'], scrutiny['raw_counts']['for']['locator']):
+                        self.assertEqual(locator['pointer'], base if len(expected) == 1 else f'{base}/{i}')
+                        self.assertIs(_pointer(payload, locator['pointer']), original)
+        self.assertEqual(_zip_records(scrutiny_zip(row))[0]['locator']['pointer'], '/scrutin')
+
+    def test_unreadable_or_empty_container(self):
+        for payload in ({'scrutin': None}, {'scrutin': []}, {'scrutins': []}, {'scrutins': {}},
+                        {'scrutins': {'scrutin': []}}, {'scrutins': {'scrutin': None}},
+                        {'scrutin': self.row, 'scrutins': [self.row]}, {'scrutins': 'invalid'}):
+            with self.subTest(keys=list(payload)), self.assertRaisesMessage(ValueError, 'archive_scrutin_invalid'):
+                _zip_records(scrutiny_zip(payload))
+
+    def test_invalid_row_refuses_whole_member(self):
+        for invalid in (None, 'bad', dict(self.row, numero='?'), dict(self.row, legislature='?')):
+            for payload in ({'scrutin': [self.row, invalid]}, {'scrutins': {'scrutin': [self.row, invalid]}}):
+                with self.subTest(keys=list(payload), invalid=invalid), self.assertRaisesMessage(
+                        ValueError, 'archive_scrutin_invalid'):
+                    _zip_records(scrutiny_zip(payload))
+
+    def test_invalid_voter_is_not_dropped(self):
+        for voter in ({'acteurRef': 'PA?'}, {}, None):
+            self.voters[1:] = [voter]
+            with self.subTest(voter=voter), self.assertRaisesMessage(ValueError, 'archive_voter_invalid'):
+                _zip_records(scrutiny_zip({'scrutin': self.row}))
+
+    def test_unknown_category_must_be_empty(self):
+        for value in (self.voters, {'votant': self.voters}):
+            self.categories['autres'] = value
+            with self.subTest(value=value), self.assertRaisesMessage(ValueError, 'archive_voter_invalid'):
+                _zip_records(scrutiny_zip({'scrutin': self.row}))
+        for value in (None, []):
+            self.categories['autres'] = value
+            self.assertEqual(len(_zip_records(scrutiny_zip({'scrutin': self.row}))), 2)
+
+    def test_empty_voter_container(self):
+        for value in (None, []):
+            self.categories['pours'] = {'votant': value}
+            with self.subTest(value=value):
+                records = _zip_records(scrutiny_zip({'scrutin': self.row}))
+                self.assertEqual([r['kind'] for r in records], ['scrutiny'])
+
+    def test_unrecognized_vote_shape(self):
+        for payload in ([self.row], {'export': {'scrutins': [self.row]}}, [{'nested': {'ventilationVotes': None}}]):
+            with self.subTest(payload=payload), self.assertRaisesMessage(ValueError, 'archive_scrutin_invalid'):
+                _zip_records(scrutiny_zip(payload))
+        for payload in (['ventilationVotes'], {'dossierParlementaire': {'titre': 'ventilationVotes'}},
+                        {'scrutin': dict(self.row, uid='VTCGR5L16V1')}):
+            self.assertEqual(_zip_records(scrutiny_zip(payload)), [])
+
+    def test_congress_excluded_without_renumbering(self):
+        congress = dict(self.row, uid='VTCGR5L16V1', legislature='')
+        records = _zip_records(scrutiny_zip({'scrutins': [congress, self.row]}))
+        self.assertEqual([r['locator']['pointer'] for r in records], ['/scrutins/1'] * 2)
+
+    def test_grouped_duplicate_uid_refused(self):
+        with self.assertRaisesMessage(ValueError, 'institutional_record_identifier_ambiguous'):
+            _zip_records(scrutiny_zip({'scrutins': [self.row, self.row]}))
+
+
 AN_HTML = '''<html><title>Analyse du scrutin n°3289 - 16e législature - Assemblée nationale</title><h1>Scrutin n° 3289 du 30 janvier 2024</h1>
 <h3><a href="/dyn/org/PO1">SYNTH Groupe</a></h3>
 <ul><li><span class="h6">Pour</span><ul><li data-acteur-id="PA1 - PM1">
@@ -48,6 +139,28 @@ AN_HTML = '''<html><title>Analyse du scrutin n°3289 - 16e législature - Assemb
 SENATE_HTML = '''<html><title>Scrutin n°178 - séance du 29 janvier 2026 - Sénat</title><h1>Scrutin n° 178 - séance du 29 janvier 2026</h1>
 <div id="accordion-collapse-scrutin-SOC"><ul><li><b>Contre</b> : M. SYNTH Lozach</li></ul></div>
 <h3>Ont voté contre</h3><a href="/senateur/lozach_08012n.html">SYNTH Lozach</a></html>'''.encode()
+
+
+def assembly_page(correction=''):
+    """Forme des vraies pages, relevée par des contrôles qui les avaient découpées fin 2026 :
+
+    libellé et effectif dans un div, « Non votant » au singulier, « Mises au point » avant les votes.
+    """
+    def position(label, number):
+        return f'''<li class="relative-flex _margin">
+            <div class="_flex"><span class="h6 _colored-blue">{label}</span> <span>: 1</span></div>
+            <ul><li data-acteur-id="PA{number} - PM{number}">
+            <a href="/dyn/deputes/PA{number}">M. SYNTH {number}</a></li></ul></li>'''
+
+    return f'''<html><title>Analyse du scrutin n°3289 - 16e législature - Assemblée nationale</title>
+        <h1>Scrutin n° 3289 du 30 janvier 2024</h1>
+        <p>Nombre de votants : 3</p><p>Pour l'adoption : 1</p><p>Contre : 1</p><p>Abstention : 1</p>
+        <h2>Mises au point</h2><p class="_small"></p>{correction}
+        <h2>Votes des groupes</h2>
+        <ul id="groupe1"><li data-organe-id="PO1"><h3><a href="/dyn/org/PO1">Groupe A</a></h3>
+        <ul>{position('Pour', 1)}{position('Non votant', 2)}</ul></li></ul>
+        <ul id="groupe2"><li data-organe-id="PO2"><h3><a href="/dyn/org/PO2">Groupe B</a></h3>
+        <ul>{position('Contre', 3)}{position('Abstention', 4)}</ul></li></ul></html>'''.encode()
 
 
 class ProvenanceTests(SimpleTestCase):
@@ -160,6 +273,56 @@ class ProvenanceTests(SimpleTestCase):
         self.assertEqual(records[0]['observed_on'], '2026-01-29')
         self.assertNotIn('ends_on', records[0])
 
+    def test_assembly_votes_after_corrections(self):
+        correction = '''<nav><h2>Votes des groupes</h2></nav><p>Ont souhaité voter autrement</p>
+            <ul><li><span>Pour</span><ul><li data-acteur-id="PA2 - PM2">
+            <a href="/dyn/deputes/PA2">M. SYNTH 2</a></li></ul></li></ul>'''
+        for note in ('', correction):
+            with self.subTest(correction=bool(note)):
+                rows = _html_records(assembly_page(note))
+                self.assertEqual([(r['institutional_id'], r['category'], r['group_id'], r['group_name'])
+                                  for r in rows if r['kind'] == 'person'],
+                                 [('PA1', 'for', 'AN:ORG:PO1', 'Groupe A'),
+                                  ('PA2', 'non_voting', 'AN:ORG:PO1', 'Groupe A'),
+                                  ('PA3', 'against', 'AN:ORG:PO2', 'Groupe B'),
+                                  ('PA4', 'abstention', 'AN:ORG:PO2', 'Groupe B')])
+
+    def test_assembly_div_requires_one_unambiguous_heading(self):
+        for heading, expected in (
+                ('<div><span>Non-votant</span></div>', 'non_voting'),
+                ('<div><span>Pour</span> <span>: 440</span></div>', 'for'),
+                ('<div><span>Pour</span><span>Contre</span></div>', None),
+                ('<div><span>Pour</span> aussi</div>', None),
+                ('<div><span>Pour<a href="/"></a></span></div>', None),
+                ('<div><span>Pour</span><span>: 1</span><span>: 2</span></div>', None),
+                ('<div><span>Pour</span></div><b>1</b>', None),
+                ('<span>Pour</span><div><span>Contre</span></div>', None)):
+            with self.subTest(heading=heading):
+                page = AN_HTML.replace(b'<span class="h6">Pour</span>', heading.encode())
+                self.assertEqual([r['category'] for r in _html_records(page) if r['kind'] == 'person'], [expected])
+
+    def test_assembly_unreadable_positions_are_reported(self):
+        def report_for(data):
+            (self.root/'original.html').write_bytes(data)
+            self.vote.update(sha256=hashlib.sha256(data).hexdigest())
+            self.descriptors[1].update(sha256=self.vote['sha256'], byte_size=len(data))
+            return self.build(self.freeze())
+
+        partial = assembly_page().replace(b'Pour</span>', b'Inconnu</span>')
+        self.assertEqual(report_for(partial)['sources'][1]['extraction_state'], 'original_checked')
+        self.assertEqual([r['category'] for r in _html_records(partial) if r['kind'] == 'person'],
+                         [None, 'non_voting', 'against', 'abstention'])
+        # Aucun élu retenu alors que la page en cite : c'est aussi une page non comprise.
+        for unread in (assembly_page().replace(b'data-acteur-id', b'data-autre'),
+                       assembly_page().replace(b'<h2>Votes des groupes</h2>', b'')):
+            self.assertFalse([r for r in _html_records(unread) if r['kind'] == 'person'])
+            self.assertEqual(report_for(unread)['sources'][1]['extraction_state'],
+                             'assembly_vote_positions_unreadable')
+        report = report_for(AN_HTML.replace(b'Pour', b'Inconnu'))
+        self.assertEqual(report['sources'][1]['extraction_state'], 'assembly_vote_positions_unreadable')
+        self.assertEqual(self.cert('/normalized_category', report)['status'], 'missing')
+        self.assertEqual(self.cert('/affiliations/0/source_version/version_id', report)['status'], 'proven')
+
     def test_assembly_heading_belongs_to_one_list(self):
         def block(labels, number):
             return (labels + f'<ul><li data-acteur-id="PA{number} - PM1">'
@@ -215,6 +378,14 @@ class ProvenanceTests(SimpleTestCase):
         data = SENATE_HTML.replace(b'</h1>', b'</h1><p>Abstentions : <span>8</span></p>')
         scrutiny = next(r for r in _html_records(data) if r['kind'] == 'scrutiny')
         self.assertEqual(scrutiny['counts'].get('abstention'), 8)
+
+    def test_archive_refusal_reaches_report(self):
+        data = scrutiny_zip({'scrutins': {'scrutin': []}})
+        (self.root/'original.zip').write_bytes(data)
+        self.amo.update(sha256=hashlib.sha256(data).hexdigest())
+        self.descriptors[0].update(sha256=self.amo['sha256'], byte_size=len(data))
+        report = self.build(self.freeze())
+        self.assertEqual(report['sources'][0]['extraction_state'], 'archive_scrutin_invalid')
 
     def test_archive_counts_and_exact_source_category(self):
         group = {'organeRef': 'PO1', 'vote': {'decompteNominatif': {

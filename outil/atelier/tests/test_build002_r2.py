@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from django.core.management import call_command
 from django.test import override_settings
@@ -109,6 +110,35 @@ class Build002R2OfficialParseTests(AtelierTestCase):
         raw = zip_members({"scrutin.json": json.dumps({"scrutin": vote})})
         result = extract_items_from_bytes(raw, "an_votes", media_type="application/zip")
         self.assertGreater(len(result["items"]), 0)
+
+    def test_an_votes_refuses_grouped_or_unreadable_scrutins(self):
+        vote = {"numero": "1", "dateScrutin": "2099-01-01", "titre": "Vote fictif"}
+        for payload in ({"scrutins": [vote, vote]}, {"scrutins": {"scrutin": [vote]}},
+                        {"scrutin": [vote]}, {"scrutin": {"numero": "2"}}):
+            with self.subTest(payload=payload):
+                raw = zip_members({"scrutin.json": json.dumps(payload)})
+                result = extract_items_from_bytes(raw, "an_votes")
+                self.assertEqual(result["parse_status"], "error")
+                self.assertFalse(result["complete"])
+        self.assertEqual(extract_items_from_bytes(b'{"scrutin":{}}', "an_votes")["parse_status"], "error")
+        broken = zip_members({"scrutin.json": "{"})
+        self.assertEqual(extract_items_from_bytes(broken, "an_votes")["parse_status"], "error")
+
+    def test_an_votes_pipeline_refusal_is_local_to_source(self):
+        ensure_feed_cursors()
+        votes = zip_members({"1.json": '{"scrutin":{"numero":"1","titre":"Test","dateScrutin":"2099-01-01"}}',
+                             "2.json": '{"scrutin":{}}'})
+        actors = zip_members({"acteur.json": '{"acteur":{"uid":"PA1"}}'})
+        with TemporaryDirectory() as root, override_settings(RUNTIME_DIR=Path(root)):
+            for feed, raw, expected in (("AN_VOTES_XVII", votes, "error"), ("AN_AMO10_XVII", actors, "ok")):
+                spec = feed_by_id(feed)
+                doc_id = _store_live_document(spec, raw, media_type="application/zip")
+                result = normalize_and_ingest(feed_id=feed, document_id=doc_id, parser_id=spec.adapter,
+                                              execution_mode="live")
+                self.assertEqual(result["parse_status"], expected)
+                self.assertEqual(result["snapshot_complete"], expected == "ok")
+        self.assertFalse(StagedScrutiny.objects.exists())
+        self.assertTrue(Person.objects.filter(stable_id="person:PA1").exists())
 
     def test_pipeline_official_an_votes_ingest(self):
         ensure_feed_cursors()

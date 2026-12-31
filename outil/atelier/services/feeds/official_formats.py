@@ -116,7 +116,7 @@ def _local(tag: str) -> str:
     return tag
 
 
-def _iter_zip_json_payloads(raw: bytes, *, limit: int | None = None):
+def _iter_zip_json_payloads(raw: bytes, *, limit: int | None = None, strict: bool = False):
     """Itère les objets JSON des membres d'une archive ZIP officielle."""
     count = 0
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
@@ -133,6 +133,8 @@ def _iter_zip_json_payloads(raw: bytes, *, limit: int | None = None):
             try:
                 payload = json.loads(data.decode("utf-8-sig"))
             except (UnicodeDecodeError, json.JSONDecodeError):
+                if strict:
+                    raise
                 continue
             yield info.filename, payload
             count += 1
@@ -196,14 +198,13 @@ def _normalize_acteur_item(record: dict) -> dict | None:
     }
 
 
-def _normalize_scrutin_item(record: dict) -> dict | None:
+def _normalize_scrutin_item(record: dict) -> dict:
     from atelier.services.parsers.assembly import _unwrap
 
-    try:
-        normalized = normalize_scrutiny(_unwrap(record) if isinstance(record, dict) else record)
-    except ValueError:
-        return None
-    raw = record.get("scrutin") if isinstance(record.get("scrutin"), dict) else record
+    raw = _unwrap(record)
+    if not isinstance(raw, dict):
+        raise ValueError("assembly_scrutin_shape_invalid")
+    normalized = normalize_scrutiny(raw)
     return {
         "uid": normalized.get("source_uid") or normalized.get("source_identifier"),
         "numero": normalized.get("source_identifier"),
@@ -219,7 +220,7 @@ def _normalize_scrutin_item(record: dict) -> dict | None:
             },
         },
         "sort": {"code": normalized.get("result_status")},
-        "ventilationVotes": (raw or {}).get("ventilationVotes") if isinstance(raw, dict) else {},
+        "ventilationVotes": raw.get("ventilationVotes"),
         "title": normalized.get("official_title"),
         "date": normalized.get("occurred_on"),
         "counts": {
@@ -814,19 +815,10 @@ def extract_items_from_bytes(
 
         elif parser_id == "an_votes":
             format_name = "scrutins_json_zip" if is_zip else "scrutin_json"
-            if is_zip:
-                for name, payload in _iter_zip_json_payloads(raw, limit=None):
-                    try:
-                        item = _normalize_scrutin_item(payload if isinstance(payload, dict) else {})
-                        if item:
-                            all_items.append(item)
-                    except Exception as exc:  # noqa: BLE001
-                        errors.append({"member": name, "error": type(exc).__name__})
-            else:
-                payload = json.loads(raw.decode("utf-8-sig"))
-                item = _normalize_scrutin_item(payload if isinstance(payload, dict) else {})
-                if item:
-                    all_items.append(item)
+            # Le pipeline ne bloque la source que si parse_status vaut "error".
+            payloads = _iter_zip_json_payloads(raw, strict=True) if is_zip else [("", json.loads(raw.decode("utf-8-sig")))]
+            for _, payload in payloads:
+                all_items.append(_normalize_scrutin_item(payload))
 
         elif parser_id == "an_amendements":
             format_name = "amendements_json_zip" if is_zip else "amendement_json"

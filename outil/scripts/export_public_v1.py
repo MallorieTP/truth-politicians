@@ -62,6 +62,8 @@ def archive_items(path):
             payload = json.loads(archive.read(info).decode('utf-8-sig'))
             if not isinstance(payload, dict):
                 raise ValueError('archive_shape_invalid')
+            if 'scrutins' in payload:
+                raise ValueError('grouped_scrutins_unsupported')
             for kind, record in payload.items():
                 if kind in {'acteur', 'mandat', 'organe', 'scrutin', 'dossierParlementaire', 'document'}:
                     if not isinstance(record, dict):

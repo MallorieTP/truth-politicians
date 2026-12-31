@@ -144,15 +144,8 @@ def _date_evidence(text, observed):
     return None
 
 
-_COUNT = re.compile(r'\(?\d+\)?')
+_COUNT = re.compile(r'(?::\s*)?\d+|\(\d+\)')
 _CORRECTION = re.compile(r'mises?[\s_-]+au[\s_-]+point(?![a-z])', re.IGNORECASE)
-
-
-def _assembly_corrections_start(tree):
-    """Après « Mises au point », une liste dit un souhait, pas un vote. Un lien de menu ne compte pas."""
-    return min((n.start for n in tree.nodes if n.tag in HEADINGS | {'p', 'b', 'strong', 'span', 'div'}
-                and not any(p.tag in INERT_TAGS | {'a', 'nav'} for p in _ancestors(n))
-                and _CORRECTION.match(n.text())), default=len(tree.original))
 
 
 def _assembly_heading(item):
@@ -160,21 +153,32 @@ def _assembly_heading(item):
     if listing.tag not in {'ul', 'ol'} or not item.start < item.end <= listing.end:
         return None
     # Un seul libellé entre la liste précédente et celle de l'élu.
-    label = None
+    heading = []
     parts = listing.parent.parts
     for sibling in reversed(parts[:parts.index(listing)]):
-        if isinstance(sibling, str):
-            if sibling.strip() and not _COUNT.fullmatch(sibling.strip()):
-                return None
-            continue
-        if sibling.tag in {'ul', 'ol'}:
+        if not isinstance(sibling, str) and sibling.tag in {'ul', 'ol'}:
             break
-        if sibling.tag in {'span', 'b'} and _COUNT.fullmatch(sibling.text()):
-            continue  # effectif affiché à côté du libellé
-        if label or sibling.tag not in {'span', 'b'} or not sibling.start < sibling.end <= listing.start:
+        if not isinstance(sibling, str) or sibling.strip():
+            heading.append(sibling)
+            if len(heading) > 2:
+                return None
+    heading.reverse()
+    if len(heading) == 1 and not isinstance(heading[0], str) and heading[0].tag == 'div':
+        block = heading[0]
+        if not block.start < block.end <= listing.start:
             return None
-        label = sibling
-    return label
+        heading = [p for p in block.parts if not isinstance(p, str) or p.strip()]
+    if len(heading) not in (1, 2):
+        return None
+    for part in heading:
+        if not isinstance(part, str) and (part.tag not in {'span', 'b'} or part.children
+                                         or not part.start < part.end <= listing.start):
+            return None
+    if len(heading) == 2:
+        count = heading[1]
+        if not _COUNT.fullmatch(count.strip() if isinstance(count, str) else count.text()):
+            return None
+    return heading[0] if not isinstance(heading[0], str) else None
 
 
 def _html_records(data, *, source_url=''):
@@ -200,9 +204,16 @@ def _html_records(data, *, source_url=''):
         expected_id = f'AN:{legislature}:SCRUTIN:{scrutiny_number}'
     date_evidence = _date_evidence(visible, observed)
     an_groups = []
-    corrections = _assembly_corrections_start(tree)
+    in_corrections = False
     for node in tree.nodes:
-        if node.tag != 'a' or _inert(node):
+        # Une mise au point exprime un souhait. Seul le titre des votes rouvre la lecture.
+        if node.tag in HEADINGS | {'p', 'b', 'strong', 'span', 'div'} and not any(
+                p.tag in INERT_TAGS | {'a', 'nav'} for p in _ancestors(node)):
+            if node.tag == 'h2' and node.text().casefold() == 'votes des groupes':
+                in_corrections = False
+            elif _CORRECTION.match(node.text()):
+                in_corrections = True
+        if node.tag != 'a' or in_corrections or _inert(node):
             continue
         href = node.attrs.get('href') or ''
         group = re.fullmatch(r'/dyn/org/(PO\d+)', href)
@@ -215,8 +226,8 @@ def _html_records(data, *, source_url=''):
                     'locator': _locator(node, href=href, scrutiny_id=expected_id)})
         person = re.fullmatch(r'/dyn/deputes/(PA\d+)', href)
         if person:
-            if node.start > corrections or any(_CORRECTION.search(p.attrs.get(key) or '')
-                                                   for p in _ancestors(node) for key in ('id', 'class', 'aria-label')):
+            if any(_CORRECTION.search(p.attrs.get(key) or '')
+                   for p in _ancestors(node) for key in ('id', 'class', 'aria-label')):
                 continue
             enclosing = [n for n in _ancestors(node) if n.tag == 'li']
             raw_ids = enclosing[0].attrs.get('data-acteur-id', '') if enclosing else ''
@@ -397,6 +408,58 @@ def _documentary_records(tree, source_url):
     return records
 
 
+def _scrutiny_rows(payload):
+    keys = payload.keys() if isinstance(payload, dict) else ()
+    if 'scrutins' in keys:
+        if 'scrutin' in keys:
+            raise ValueError('archive_scrutin_invalid')
+        rows = payload['scrutins']
+        pointer = '/scrutins'
+        if isinstance(rows, dict):
+            rows = rows.get('scrutin')
+            pointer += '/scrutin'
+    elif 'scrutin' in keys:
+        rows, pointer = payload['scrutin'], '/scrutin'
+    elif 'ventilationVotes' in keys:
+        rows, pointer = payload, '/scrutin'
+    else:
+        # A vote breakdown outside the recognized envelopes must not disappear.
+        pending = [payload]
+        while pending:
+            node = pending.pop()
+            if isinstance(node, dict):
+                if 'ventilationVotes' in node:
+                    raise ValueError('archive_scrutin_invalid')
+                pending.extend(node.values())
+            elif isinstance(node, list):
+                pending.extend(node)
+        return
+    if not rows:
+        raise ValueError('archive_scrutin_invalid')
+    for index, row in enumerate(_list(rows)):
+        if not isinstance(row, dict):
+            raise ValueError('archive_scrutin_invalid')
+        yield row, pointer + ('/' + str(index) if isinstance(rows, list) else '')
+
+
+def _check_archive_voters(scrutiny):
+    # iter_vote_observations skips non-objects and voters without an actor reference.
+    from .parsers.assembly import NOMINATIVE_CATEGORY_MAP, _nested
+    for group in _list(_nested(scrutiny, 'ventilationVotes.organe.groupes.groupe')):
+        if not isinstance(group, dict):
+            raise ValueError('archive_voter_invalid')
+        votes = _nested(group, 'vote.decompteNominatif', default={})
+        if not isinstance(votes, dict):
+            raise ValueError('archive_voter_invalid')
+        for category, voters in votes.items():
+            if isinstance(voters, dict) and 'votant' in voters:
+                voters = voters['votant']
+            for voter in _list(voters):
+                if (category not in NOMINATIVE_CATEGORY_MAP or not isinstance(voter, dict)
+                        or not re.fullmatch(r'PA\d+', str(voter.get('acteurRef', '')))):
+                    raise ValueError('archive_voter_invalid')
+
+
 def _zip_records(data):
     records = []
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -414,24 +477,20 @@ def _zip_records(data):
                 raise ValueError('archive_member_unsafe')
             raw = archive.read(member)
             payload = _json(raw)
-            if not isinstance(payload, dict):
-                continue
             # Native received scrutiny records are parsed by the closed AN
             # importer; arbitrary dictionaries named "records" prove nothing.
             from .parsers.assembly import iter_vote_observations, normalize_scrutiny
-            scrutiny_rows = _list(payload.get('scrutin'))
-            if not scrutiny_rows and 'ventilationVotes' in payload:
-                scrutiny_rows = [payload]
-            for index, scrutiny in enumerate(scrutiny_rows):
-                if not isinstance(scrutiny, dict):
+            for scrutiny, pointer in _scrutiny_rows(payload):
+                normalized = normalize_scrutiny(scrutiny)
+                if normalized['institution'] != 'Assemblée nationale':
                     continue
                 number = str(scrutiny.get('numero', scrutiny.get('numScrutin', '')))
-                if not re.fullmatch(r'\d+', number):
-                    continue
-                normalized = normalize_scrutiny(scrutiny)
-                if normalized['institution'] != 'Assemblée nationale' or not re.fullmatch(r'\d+', normalized['legislature']):
-                    continue
-                date.fromisoformat(normalized['occurred_on'])
+                if not re.fullmatch(r'\d+', number) or not re.fullmatch(r'\d+', normalized['legislature']):
+                    raise ValueError('archive_scrutin_invalid')
+                try:
+                    date.fromisoformat(normalized['occurred_on'])
+                except ValueError as exc:
+                    raise ValueError('archive_scrutin_invalid') from exc
                 scrutiny_id = 'AN:' + normalized['legislature'] + ':SCRUTIN:' + number
                 uid = normalized['source_uid']
                 if not uid or ('scrutin', uid) in seen:
@@ -439,7 +498,7 @@ def _zip_records(data):
                 seen.add(('scrutin', uid))
                 locator = {'format': 'zip-json-pointer/1', 'member': member.filename,
                     'member_sha256': hashlib.sha256(raw).hexdigest(),
-                    'pointer': '/scrutin' + ('/' + str(index) if isinstance(payload.get('scrutin'), list) else '')}
+                    'pointer': pointer}
                 count_values = {key: normalized[attr] for key, attr in (
                     ('voters', 'voters'), ('expressed', 'expressed'), ('for', 'count_for'),
                     ('against', 'count_against'), ('abstention', 'count_abstention'))}
@@ -449,9 +508,8 @@ def _zip_records(data):
                     'raw_header': normalized['official_title'], 'counts': count_values,
                     'raw_counts': {key: {'value': value, 'locator': {**locator, 'field': key}}
                         for key, value in count_values.items()}, 'locator': locator})
+                _check_archive_voters(scrutiny)
                 for vote in iter_vote_observations(scrutiny):
-                    if not re.fullmatch(r'PA\d+', vote['actor_ref']):
-                        continue
                     group = vote['group_ref'] if re.fullmatch(r'PO\d+', vote['group_ref']) else None
                     records.append({'kind': 'person', 'id': 'AN:PERSON:' + vote['actor_ref'],
                         'institutional_id': vote['actor_ref'], 'name': None, 'raw_name': None,
@@ -461,6 +519,8 @@ def _zip_records(data):
                         'scrutiny_number': number, 'scrutiny_id': scrutiny_id,
                         'locator': {**locator, 'actor_ref': vote['actor_ref'], 'group_ref': group,
                             'source_category': vote['source_category']}})
+            if not isinstance(payload, dict):
+                continue
             for kind in ('acteur', 'organe', 'mandat'):
                 for index, item in enumerate(_list(payload.get(kind))):
                     if not isinstance(item, dict):
@@ -764,25 +824,35 @@ def validate_certificate_shape(certificate):
     return True
 
 
+def _assembly_votes_unreadable(data, records, source_url):
+    """Une page de scrutin cite des élus, mais aucune position n'est comprise."""
+    scrutiny = '/scrutins/' in source_url or any(
+        r['kind'] == 'scrutiny' and r['institution'] == 'Assemblée nationale' for r in records)
+    return scrutiny and b'/dyn/deputes/PA' in data and not any(
+        r['kind'] == 'person' and r['category'] for r in records)
+
+
 def build_provenance_report(snapshot, *, received_sources=None, source_root=None):
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get('claims'), list):
         raise ValidationError('provenance_snapshot_invalid')
     root = source_root or settings.DV_EVIDENCE_VAULT_PATH
     fingerprint = sha256_digest(snapshot)
-    datasets = []
+    datasets, states = [], []
     for source in _received_sources(snapshot, received_sources):
-        records, error = [], source.get('binding_error')
+        records, error, unreadable = [], source.get('binding_error'), False
         if not error:
             try:
                 data = _safe_original(source, root)
                 if source.get('media_type', '').startswith('text/html'):
                     records = _html_records(data, source_url=source.get('public_url', ''))
+                    unreadable = _assembly_votes_unreadable(data, records, source.get('public_url', ''))
                 elif source.get('media_type') == 'application/zip':
                     records = _zip_records(data)
                 # Other pinned media still prove source integrity, not record values.
             except (OSError, ValueError, TypeError, KeyError, UnicodeError, zipfile.BadZipFile) as exc:
                 error = str(exc) if re.fullmatch(r'[a-z0-9_]+', str(exc)) else 'source_extraction_unavailable'
         datasets.append((source, records, error))
+        states.append(error or ('assembly_vote_positions_unreadable' if unreadable else 'original_checked'))
     certificates = []
     seen = set()
     for claim in snapshot['claims']:
@@ -804,8 +874,8 @@ def build_provenance_report(snapshot, *, received_sources=None, source_root=None
             'by_fact_type': dict(sorted(Counter(c['fact_type'] for c in certificates).items())),
             'uncertified_claim_count': len(snapshot['claims']) - len(certificates)},
         'sources': [{'source_id': s.get('source_id'), 'version_id': s.get('version_id'),
-                     'source_sha256': s.get('sha256'), 'extraction_state': e or 'original_checked'}
-                    for s, _, e in datasets],
+                     'source_sha256': s.get('sha256'), 'extraction_state': state}
+                    for (s, _, _), state in zip(datasets, states)],
         'limits': ['No semantic judgment or personal review.',
                    'Only received originals and closed extraction rules.',
                    'Unknown membership boundaries are never reconstructed from observation dates.']}
