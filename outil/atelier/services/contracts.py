@@ -6,6 +6,7 @@ accepté. Cette validation ne crée aucune autorisation éditoriale.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 
@@ -114,6 +115,29 @@ def public_contract_version(payload: dict) -> str:
     return version
 
 
+def validate_catalogue_votes(catalogue):
+    from atelier.models import VoteObservation
+    from .factual_checks import counts_check
+    from .parsers.assembly import NOMINATIVE_CATEGORY_MAP
+    from .parsers.senate_nominal import vote_category
+
+    labels = {label: key for key, label in VoteObservation.Category.choices}
+    positions = {}
+    for vote in catalogue["vote_observations"]:
+        raw, category = vote["source_category"], vote["normalized_category"]
+        expected = NOMINATIVE_CATEGORY_MAP.get(raw) or labels.get(raw) or vote_category(raw)
+        if category not in VoteObservation.Category.values or (expected or raw) != category:
+            raise ValidationError("catalogue_vote_category_invalid")
+        # Plusieurs sources concordantes ne font qu'une voix.
+        by_person = positions.setdefault(vote["scrutiny_id"], {})
+        if by_person.setdefault(vote["person_id"], category) != category:
+            raise ValidationError("catalogue_vote_conflict")
+    for item in catalogue["scrutinies"]:
+        nominal = Counter(positions.get(item["scrutin_id"], {}).values())
+        if not counts_check(item, nominal=nominal)[0]:
+            raise ValidationError("catalogue_counts_inconsistent")
+
+
 def validate_semantic_envelope(envelope):
     """Invariants vérifiables par le Site sans accès à la base privée du producteur."""
     from .factual_checks import counts_check, calculation_check
@@ -175,9 +199,8 @@ def validate_semantic_envelope(envelope):
         page = catalogue["pagination"]
         if page["returned_count"] != len(catalogue["vote_observations"]) or page["total_count_in_materialized_scope"] != page["returned_count"]:
             raise ValidationError("catalogue_pagination_mismatch")
+        validate_catalogue_votes(catalogue)
         for item in catalogue["scrutinies"]:
-            if not counts_check(item)[0]:
-                raise ValidationError("catalogue_counts_inconsistent")
             if not any(t["official_url"] == item["official_text_url"] and t["relation"] == "submitted" for t in catalogue["text_versions"]):
                 raise ValidationError("catalogue_submitted_text_missing")
         for item in public.get("acts", []):

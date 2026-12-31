@@ -10,12 +10,10 @@ import io
 import json
 import re
 import stat
-import unicodedata
 import zipfile
 from collections import Counter
 from copy import deepcopy
 from datetime import date
-from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -23,13 +21,8 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 
 from .canonical import canonical_bytes, sha256_digest
-from .parsers.senate_nominal import (
-    HEADINGS,
-    INERT_TAGS,
-    SENATOR_PROFILE,
-    heading_category,
-)
-from .parsers.senate_nominal import vote_category as _category
+from .parsers.html import INERT_TAGS, _Tree, _ancestors, _inert, _text
+from .parsers.senate_nominal import COUNT_PATTERNS, HEADINGS, MAX_DOCUMENT_BYTES, nominal_rows, vote_category as _category
 
 SCHEMA = 'dv.provenance-report/1'
 CERTIFICATE_SCHEMA = 'dv.provenance-certificate/1'
@@ -49,10 +42,6 @@ _AN_CATEGORIES = {'for': 'pours', 'against': 'contres', 'abstention': 'abstentio
                   'non_voting': 'nonVotants'}
 _MONTHS = {'janvier': 1, 'février': 2, 'mars': 3, 'avril': 4, 'mai': 5, 'juin': 6,
            'juillet': 7, 'août': 8, 'septembre': 9, 'octobre': 10, 'novembre': 11, 'décembre': 12}
-
-
-def _text(value):
-    return ' '.join(unicodedata.normalize('NFC', str(value)).split())
 
 
 def _name(value):
@@ -121,74 +110,8 @@ def _safe_original(source, root):
     return data
 
 
-class _Node:
-    def __init__(self, tag, attrs, parent, start=0):
-        self.tag, self.attrs, self.parent, self.start = tag, dict(attrs), parent, start
-        self.end = start
-        self.children = []
-        self.parts = []
-
-    def text(self):
-        return _text(' '.join(x if isinstance(x, str) else x.text() for x in self.parts))
-
-    def descendants(self):
-        for child in self.children:
-            yield child
-            yield from child.descendants()
-
-
-class _Tree(HTMLParser):
-    VOID = frozenset({'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'})
-
-    def __init__(self, text):
-        super().__init__(convert_charrefs=True)
-        self.original = text
-        self.lines = [0]
-        self.lines.extend(m.end() for m in re.finditer('\n', text))
-        self.root = _Node('root', [], None)
-        self.stack, self.nodes = [self.root], []
-        self.feed(text)
-        self.close()
-
-    def _position(self):
-        line, column = self.getpos()
-        return self.lines[line - 1] + column
-
-    def handle_starttag(self, tag, attrs):
-        node = _Node(tag, attrs, self.stack[-1], self._position())
-        self.stack[-1].children.append(node)
-        self.stack[-1].parts.append(node)
-        self.nodes.append(node)
-        if tag not in self.VOID:
-            self.stack.append(node)
-        else:
-            node.end = node.start + len(self.get_starttag_text())
-
-    def handle_endtag(self, tag):
-        for index in range(len(self.stack) - 1, 0, -1):
-            if self.stack[index].tag == tag:
-                node = self.stack[index]
-                node.end = self._position() + len(tag) + 3
-                self.stack = self.stack[:index]
-                break
-
-    def handle_data(self, data):
-        if not any(n.tag in INERT_TAGS for n in self.stack):
-            self.stack[-1].parts.append(data)
-
-
 def _locator(node, **extra):
     return {'format': 'html-codepoints/1', 'start': node.start, 'end': node.end, **extra}
-
-
-def _ancestors(node):
-    while node:
-        yield node
-        node = node.parent
-
-
-def _inert(node):
-    return any(parent.tag in INERT_TAGS for parent in _ancestors(node))
 
 
 def _header_date(text):
@@ -221,6 +144,39 @@ def _date_evidence(text, observed):
     return None
 
 
+_COUNT = re.compile(r'\(?\d+\)?')
+_CORRECTION = re.compile(r'mises?[\s_-]+au[\s_-]+point(?![a-z])', re.IGNORECASE)
+
+
+def _assembly_corrections_start(tree):
+    """Après « Mises au point », une liste dit un souhait, pas un vote. Un lien de menu ne compte pas."""
+    return min((n.start for n in tree.nodes if n.tag in HEADINGS | {'p', 'b', 'strong', 'span', 'div'}
+                and not any(p.tag in INERT_TAGS | {'a', 'nav'} for p in _ancestors(n))
+                and _CORRECTION.match(n.text())), default=len(tree.original))
+
+
+def _assembly_heading(item):
+    listing = item.parent
+    if listing.tag not in {'ul', 'ol'} or not item.start < item.end <= listing.end:
+        return None
+    # Un seul libellé entre la liste précédente et celle de l'élu.
+    label = None
+    parts = listing.parent.parts
+    for sibling in reversed(parts[:parts.index(listing)]):
+        if isinstance(sibling, str):
+            if sibling.strip() and not _COUNT.fullmatch(sibling.strip()):
+                return None
+            continue
+        if sibling.tag in {'ul', 'ol'}:
+            break
+        if sibling.tag in {'span', 'b'} and _COUNT.fullmatch(sibling.text()):
+            continue  # effectif affiché à côté du libellé
+        if label or sibling.tag not in {'span', 'b'} or not sibling.start < sibling.end <= listing.start:
+            return None
+        label = sibling
+    return label
+
+
 def _html_records(data, *, source_url=''):
     tree = _Tree(data.decode('utf-8-sig'))
     records = []
@@ -243,15 +199,12 @@ def _html_records(data, *, source_url=''):
     elif scrutiny_number and legislature:
         expected_id = f'AN:{legislature}:SCRUTIN:{scrutiny_number}'
     date_evidence = _date_evidence(visible, observed)
-    latest_heading = None
     an_groups = []
+    corrections = _assembly_corrections_start(tree)
     for node in tree.nodes:
-        if node.tag in HEADINGS:
-            if _inert(node):
-                continue
-            mapped = heading_category(node.tag, node.text())
-            latest_heading = (mapped, node) if mapped and node.end > node.start else None
-        href = (node.attrs.get('href') or '') if node.tag == 'a' else ''
+        if node.tag != 'a' or _inert(node):
+            continue
+        href = node.attrs.get('href') or ''
         group = re.fullmatch(r'/dyn/org/(PO\d+)', href)
         if group:
             an_groups.append((node.start, group.group(1), node.text(), node))
@@ -262,6 +215,9 @@ def _html_records(data, *, source_url=''):
                     'locator': _locator(node, href=href, scrutiny_id=expected_id)})
         person = re.fullmatch(r'/dyn/deputes/(PA\d+)', href)
         if person:
+            if node.start > corrections or any(_CORRECTION.search(p.attrs.get(key) or '')
+                                                   for p in _ancestors(node) for key in ('id', 'class', 'aria-label')):
+                continue
             enclosing = [n for n in _ancestors(node) if n.tag == 'li']
             raw_ids = enclosing[0].attrs.get('data-acteur-id', '') if enclosing else ''
             # The DOM ID and institutional link must agree.
@@ -269,15 +225,8 @@ def _html_records(data, *, source_url=''):
                 continue
             group_rows = [item for item in an_groups if item[0] < node.start]
             group_row = group_rows[-1] if group_rows else None
-            category = None
-            category_node = None
-            for container in enclosing[1:]:
-                matches = [(n, _category(n.text())) for n in container.descendants()
-                           if n.tag in {'span', 'b'} and len(n.text()) < 50]
-                matches = [(n, value) for n, value in matches if value]
-                if matches:
-                    category_node, category = matches[0]
-                    break
+            category_node = _assembly_heading(enclosing[0])
+            category = _category(category_node.text()) if category_node else None
             record = {'kind': 'person', 'id': 'AN:PERSON:' + person.group(1),
                 'institutional_id': person.group(1), 'name': _name(node.text()),
                 'raw_name': node.text(), 'category': category,
@@ -290,17 +239,19 @@ def _html_records(data, *, source_url=''):
                     group_heading=_locator(group_row[3]) if group_row else None,
                     category_heading=_locator(category_node) if category_node else None)}
             records.append(record)
-        senate = SENATOR_PROFILE.fullmatch(href)
-        if senate and latest_heading and node.start >= latest_heading[1].end:
-            if _inert(node):
-                continue
-            category, category_node = latest_heading
-            records.append({'kind': 'person', 'id': 'SENAT:PERSON:' + senate.group(1).upper(),
-                'institutional_id': senate.group(1).upper(), 'name': _name(node.text()),
-                'raw_name': node.text(), 'category': category, 'raw_category': category_node.text(),
-                'group_id': None, 'group_name': None, 'observed_on': observed, 'raw_date': date_evidence,
-                'scrutiny_number': scrutiny_number, 'scrutiny_id': expected_id,
-                'locator': _locator(node, href=href, category_heading=_locator(category_node))})
+    try:
+        rows = nominal_rows(tree) if len(data) <= MAX_DOCUMENT_BYTES else []
+    except ValueError:
+        # Une liste invalide ne prouve aucun vote individuel.
+        rows = []
+    for ref, category, node, category_node in rows:
+        href = node.attrs['href']
+        records.append({'kind': 'person', 'id': 'SENAT:PERSON:' + ref.upper(),
+            'institutional_id': ref.upper(), 'name': _name(node.text()),
+            'raw_name': node.text(), 'category': category, 'raw_category': category_node.text(),
+            'group_id': None, 'group_name': None, 'observed_on': observed, 'raw_date': date_evidence,
+            'scrutiny_number': scrutiny_number, 'scrutiny_id': expected_id,
+            'locator': _locator(node, href=href, category_heading=_locator(category_node))})
     # Senate group view contains exact names, detailed view institutional IDs.
     # Only a unique exact Unicode/whitespace-normalized join is admissible.
     senate_people = [r for r in records if r['kind'] == 'person' and r['id'].startswith('SENAT:')]
@@ -358,15 +309,8 @@ def _html_records(data, *, source_url=''):
         group_starts = [n.start for n in tree.nodes if n.attrs.get('id', '').startswith('accordion-scrutin-')]
         group_starts += [n.start for n in tree.nodes if n.tag == 'a' and re.fullmatch(r'/dyn/org/PO\d+', n.attrs.get('href', ''))]
         cutoff = min(group_starts) if group_starts else len(tree.original)
-        patterns = {
-            'voters': [r'Nombre de votants\s*:\s*(\d+)', r'(\d+)\s+votants'],
-            'expressed': [r'Nombre de suffrages exprimés\s*:\s*(\d+)', r'(\d+)\s+suffrages exprimés'],
-            'for': [r"Pour l'adoption\s*:\s*(\d+)", r'(\d+)\s+pour'],
-            'against': [r'Contre\s*:\s*(\d+)', r'(\d+)\s+contre'],
-            'abstention': [r'Abstention\s*:\s*(\d+)', r'(\d+)\s+abstentions'],
-        }
         counts, raw_counts = {}, {}
-        for field, choices in patterns.items():
+        for field, choices in COUNT_PATTERNS.items():
             matches = [(n, m) for n in tree.nodes if n.tag in {'div', 'p', 'li', 'td'}
                        and header_node.start < n.start < cutoff and len(n.text()) < 90
                        for pattern in choices if (m := re.fullmatch(pattern, n.text(), re.IGNORECASE))]
@@ -674,16 +618,18 @@ def _extract(request, record):
         return record.get('raw_type') if field == 'kind' else record.get(key), record.get(key)
     if family == 'vote' and record['kind'] == 'person' and record.get('category') and record['id'] == node.get('person_id'):
         expected_id = node.get('scrutiny_id')
-        if not expected_id or record.get('scrutiny_id') != expected_id:
+        if not expected_id or record.get('scrutiny_id') != expected_id or record.get('group_conflict'):
             return None
         if field == 'scrutiny_id':
             return record.get('scrutiny_number'), record.get('scrutiny_id')
         if field == 'person_id':
             return record.get('institutional_id'), record['id']
         if field == 'affiliation_at_event_id':
-            return None if record.get('group_conflict') else (record.get('group_id'), record.get('group_id'))
+            return record.get('group_id'), record.get('group_id')
         if field == 'normalized_category':
             return record.get('raw_category'), record.get('category')
+        if record['locator']['format'] == 'zip-json-pointer/1':
+            return record['raw_category'], record['raw_category']
         category = record.get('category')
         if node.get('source_category') in _AN_CATEGORIES.values():
             return record.get('raw_category'), _AN_CATEGORIES.get(category)
@@ -750,9 +696,11 @@ def _certificate(fingerprint, claim, request, datasets):
             continue
         for record in records:
             actor = request.get('node', {}).get('person_id')
-            group_field = (request['family'] == 'vote' and request['field'] == 'affiliation_at_event_id') or (
+            group_field = request['family'] == 'vote' or (
                 request['family'] == 'affiliation' and request['node'].get('status') in OBSERVATION_STATUSES)
-            if group_field and record.get('id') == actor and record.get('group_conflict'):
+            scrutiny_id = request.get('node', {}).get('scrutiny_id')
+            if (group_field and record.get('id') == actor and record.get('group_conflict')
+                    and (not scrutiny_id or scrutiny_id == record.get('scrutiny_id'))):
                 failures.append('source_group_conflict')
             value = _extract(request, record)
             if value is None or value[1] is None:

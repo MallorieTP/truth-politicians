@@ -87,7 +87,11 @@ def normalize_scrutiny(record: dict) -> dict:
     if not (number and date_value and title):
         raise ValueError("assembly_required_fields_missing")
     def integer(value):
-        return None if value in {None, ""} else int(value)
+        if type(value) is int or (isinstance(value, str) and value.isdecimal()):
+            return int(value)
+        if value is None or value == "" or isinstance(value, bool):
+            return None
+        raise ValueError("assembly_count_invalid")
 
     return {
         "source_identifier": number,
