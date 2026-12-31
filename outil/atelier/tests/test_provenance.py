@@ -175,11 +175,20 @@ class ProvenanceTests(SimpleTestCase):
         page = AN_HTML.replace(b'Pour</span>', b'Pour</span><span class="badge">1</span>')
         self.assertEqual([row['category'] for row in _html_records(page) if row['kind'] == 'person'], ['for'])
 
+    def test_assembly_variants_keep_or_refuse_the_vote(self):
+        def categories(page):
+            return [row['category'] for row in _html_records(page) if row['kind'] == 'person']
+        self.assertEqual(categories(AN_HTML.replace(b'Pour</span>', b'Pour</span> (1)')), ['for'])
+        self.assertEqual(categories(AN_HTML.replace(b'Pour</span>', b'Pour (1)</span>')), [None])
+        menu = '<nav><a href="#fin"><span>Mises au point</span></a></nav><h3>'.encode()
+        self.assertEqual(categories(AN_HTML.replace(b'<h3>', menu, 1)), ['for'])
+
     def test_assembly_correction_does_not_prove_a_vote(self):
         header, listing = AN_HTML.split(b'<ul><li>')
         listing = b'<ul><li>' + listing.removesuffix(b'</html>')
         original = listing.replace(b'PA1', b'PA2').replace(b'PM1', b'PM2')
         for opening, closing in (('<h2>Mises au point : auraient souhaité voter</h2><h3>Groupe</h3>', ''),
+                                 ('<header><h2>Mises au point</h2></header>', ''),
                                  ('<div class="mises-au-point">', '</div>')):
             with self.subTest(opening=opening):
                 data = header + original + opening.encode() + listing + closing.encode() + b'</html>'
