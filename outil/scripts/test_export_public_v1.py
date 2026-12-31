@@ -8,7 +8,7 @@ import unittest
 import zipfile
 from unittest.mock import patch
 
-from export_public_v1 import Exporter
+from export_public_v1 import Exporter, archive_items
 
 
 class FixtureClock(datetime):
@@ -54,6 +54,13 @@ class ExportTests(unittest.TestCase):
         receipt = {'status': 'downloaded', 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
                    'url': 'https://example.org/SYNTH.zip', 'fetched_at': '2026-09-22T00:00:00Z'}
         (self.sources / (name + '.receipt.json')).write_text(json.dumps(receipt), encoding='utf-8')
+
+    def test_grouped_scrutins_are_refused(self):
+        rows = [{'uid': 'VT1'}, {'uid': 'VT2'}]
+        for kind, value in (('scrutins', rows), ('scrutins', {'scrutin': rows}), ('scrutin', rows)):
+            self.archive('SYNTH-VOTES', [(kind, value)])
+            with self.subTest(kind=kind, value=value), self.assertRaises(ValueError):
+                list(archive_items(self.sources / 'SYNTH-VOTES.zip'))
 
     def actors(self):
         self.archive('SYNTH-ACTORS', [

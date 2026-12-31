@@ -11,6 +11,31 @@ deployment and broad political accuracy are not inferred from commits.
 | bf6c3b90f366d659a6da607fdc32665e5d239d9a | Operator/evidence documentation FR/EN; Windows path correction, engine unchanged from edc52ad. |
 | 0978a27 | Contributor recipe, verification sheet and Markdown issue/PR templates only. No code, contract, dependency, data, CI or deployment change. |
 
+## Known defects corrected / Défauts connus et corrigés
+
+**2026-12-31: Assemblée nationale vote pages and archives.**
+
+- The revision merged earlier the same day (pull request #3) read **no vote at
+  all** on the real layout of Assemblée nationale vote pages, and still
+  reported the page as checked. Its tests only used an invented layout.
+- Earlier revisions read those pages but recorded a non-voting member
+  (« Non votant ») as voting for, and could read a name listed under
+  « Mises au point » as a vote.
+- An archive holding every ballot in one file was read as empty, silently.
+- Pages in the real layout are now read. A page that names members without any
+  understood position is reported as `assembly_vote_positions_unreadable`.
+  Unknown archive layouts are refused.
+- Still unproven: the layout was rebuilt from earlier extraction scripts. No
+  original page has been replayed, because the official site was under
+  maintenance. Certificates issued from such pages by earlier revisions should
+  be recomputed.
+
+**En français.** La version fusionnée le même jour (demande nº 3) ne lisait aucun
+vote sur la vraie forme des pages de l'Assemblée. Les versions d'avant comptaient
+un « Non votant » comme « Pour ». Une archive réunissant tous les scrutins était
+lue comme vide. C'est corrigé, et une page non comprise est signalée. Aucune page
+d'origine n'a encore été rejouée.
+
 ## Qualification sheet / Fiche de recette
 
 The figures below were recorded at `bf6c3b90f366d659a6da607fdc32665e5d239d9a`

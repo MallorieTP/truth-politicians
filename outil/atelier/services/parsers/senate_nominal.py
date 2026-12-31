@@ -20,6 +20,7 @@ _CATEGORIES = {
     'pour': 'for', 'ont vote pour': 'for', 'contre': 'against', 'ont vote contre': 'against',
     'abstention': 'abstention', 'abstentions': 'abstention',
     "n'ont pas pris part au vote": 'non_voting', "n'a pas pris part au vote": 'non_voting',
+    'non-votant': 'non_voting', 'non votant': 'non_voting',
     'non-votants': 'non_voting', 'non votants': 'non_voting',
 }
 
