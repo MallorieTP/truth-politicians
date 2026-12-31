@@ -21,7 +21,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 
 from .canonical import canonical_bytes, sha256_digest
-from .parsers.html import _Tree, _ancestors, _inert, _text
+from .parsers.html import INERT_TAGS, _Tree, _ancestors, _inert, _text
 from .parsers.senate_nominal import COUNT_PATTERNS, HEADINGS, MAX_DOCUMENT_BYTES, nominal_rows, vote_category as _category
 
 SCHEMA = 'dv.provenance-report/1'
@@ -144,28 +144,15 @@ def _date_evidence(text, observed):
     return None
 
 
-_CORRECTION = re.compile(r'mises?[\s_-]*au[\s_-]*point(?![a-z])', re.IGNORECASE)
+_COUNT = re.compile(r'\(?\d+\)?')
+_CORRECTION = re.compile(r'mises?[\s_-]+au[\s_-]+point(?![a-z])', re.IGNORECASE)
 
 
-def _assembly_correction(node):
-    level = None
-    for parent in _ancestors(node.parent):
-        if any(_CORRECTION.search(parent.attrs.get(key) or '') for key in ('id', 'class', 'aria-label', 'title')):
-            return True
-        # Un sous-titre de groupe ne clôt pas la rubrique des mises au point.
-        for part in reversed(parent.parts[:parent.parts.index(node)]):
-            if isinstance(part, str):
-                if _CORRECTION.match(part.strip()):
-                    return True
-            elif part.tag in HEADINGS and (level is None or part.tag < level):
-                if _CORRECTION.search(part.text()):
-                    return True
-                level = part.tag
-            elif level is None and (part.attrs.get('role') == 'heading' or part.tag in {'p', 'b', 'strong', 'span'}):
-                if _CORRECTION.match(part.text()):
-                    return True
-        node = parent
-    return False
+def _assembly_corrections_start(tree):
+    """Après « Mises au point », une liste dit un souhait, pas un vote. Un lien de menu ne compte pas."""
+    return min((n.start for n in tree.nodes if n.tag in HEADINGS | {'p', 'b', 'strong', 'span', 'div'}
+                and not any(p.tag in INERT_TAGS | {'a', 'nav'} for p in _ancestors(n))
+                and _CORRECTION.match(n.text())), default=len(tree.original))
 
 
 def _assembly_heading(item):
@@ -177,12 +164,12 @@ def _assembly_heading(item):
     parts = listing.parent.parts
     for sibling in reversed(parts[:parts.index(listing)]):
         if isinstance(sibling, str):
-            if sibling.strip():
+            if sibling.strip() and not _COUNT.fullmatch(sibling.strip()):
                 return None
             continue
         if sibling.tag in {'ul', 'ol'}:
             break
-        if sibling.tag in {'span', 'b'} and re.fullmatch(r'\(?\d+\)?', sibling.text()):
+        if sibling.tag in {'span', 'b'} and _COUNT.fullmatch(sibling.text()):
             continue  # effectif affiché à côté du libellé
         if label or sibling.tag not in {'span', 'b'} or not sibling.start < sibling.end <= listing.start:
             return None
@@ -213,6 +200,7 @@ def _html_records(data, *, source_url=''):
         expected_id = f'AN:{legislature}:SCRUTIN:{scrutiny_number}'
     date_evidence = _date_evidence(visible, observed)
     an_groups = []
+    corrections = _assembly_corrections_start(tree)
     for node in tree.nodes:
         if node.tag != 'a' or _inert(node):
             continue
@@ -227,7 +215,8 @@ def _html_records(data, *, source_url=''):
                     'locator': _locator(node, href=href, scrutiny_id=expected_id)})
         person = re.fullmatch(r'/dyn/deputes/(PA\d+)', href)
         if person:
-            if _assembly_correction(node):
+            if node.start > corrections or any(_CORRECTION.search(p.attrs.get(key) or '')
+                                                   for p in _ancestors(node) for key in ('id', 'class', 'aria-label')):
                 continue
             enclosing = [n for n in _ancestors(node) if n.tag == 'li']
             raw_ids = enclosing[0].attrs.get('data-acteur-id', '') if enclosing else ''

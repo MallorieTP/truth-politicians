@@ -40,12 +40,12 @@ def _vote_label(text):
 
 
 def vote_category(text):
-    return _vote_label(text)[0]
+    return _CATEGORIES.get(normalize(text))
 
 
 def _nominal_nodes(node):
     """Lire le texte dans l'ordre, sans relire un titre ni le contenu d'un lien."""
-    if _inert(node) or 'hidden' in node.attrs:
+    if _inert(node):
         return
     strict = node.attrs.get('role') == 'heading' or (
         node.tag == 'p' and any(c.tag in {'b', 'strong'} and not _inert(c) for c in node.descendants()))
@@ -55,12 +55,12 @@ def _nominal_nodes(node):
         yield node, strict
         return
     elif strict:
-        if not any('hidden' in c.attrs or (c.tag == 'a' and not SENATOR_PROFILE.fullmatch(c.attrs.get('href') or ''))
+        if not any(c.tag == 'a' and not SENATOR_PROFILE.fullmatch(c.attrs.get('href') or '')
                    for c in node.descendants()):
             yield node, strict
             return
     elif node.tag == 'a' or all(c.tag in {'b', 'strong', 'span', 'em', 'i'} and not c.children
-                                and 'hidden' not in c.attrs for c in node.children):
+                                for c in node.children):
         yield node, False
         return
     start, fragment = node.start, None

@@ -91,8 +91,10 @@ class SenateHeadingTests(TestCase):
                 with self.subTest(tag=tag, label=label):
                     self.assert_votes(prefix + f"<{tag}>{label}</{tag}>" + profile(2), expected)
         self.assert_votes(prefix + " Contre : " + profile(2), changed)
-        self.assert_votes(prefix + '<a href="#"><strong>Contre</strong></a><p hidden>Contre</p>' + profile(2),
+        self.assert_votes(prefix + '<a href="#"><strong>Contre</strong></a>' + profile(2),
                           [("00001a", "for"), ("00002a", "for")])
+        # Un bloc replié se lit comme les autres : les totaux de la page tranchent.
+        self.assert_votes(prefix + "<div hidden><h3>Contre</h3>" + profile(2) + "</div>", changed)
 
     def test_heading_holding_a_link_still_changes_the_vote(self):
         self.assert_votes("<h3>Pour</h3>" + profile(1) + '<h3><a href="#liste">Contre</a></h3>' + profile(2),
